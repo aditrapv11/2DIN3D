@@ -10,7 +10,12 @@ const STATUS_LINES = [
   'packing the 3MF…',
 ] as const;
 
-export default function BuildProgress() {
+interface BuildProgressProps {
+  /** Abort the in-flight build (client-side; the server discards the result). */
+  onCancel: () => void;
+}
+
+export default function BuildProgress({ onCancel }: BuildProgressProps) {
   const [tick, setTick] = useState(0);
   const [secs, setSecs] = useState(0);
 
@@ -38,7 +43,12 @@ export default function BuildProgress() {
           T+{String(Math.floor(secs / 60)).padStart(2, '0')}:{String(secs % 60).padStart(2, '0')}
         </span>
       </div>
-      <p className="build-note">solid geometry takes 5–30 s — the machine is thinking, not stuck.</p>
+      <div className="build-foot">
+        <p className="build-note">solid geometry takes 5–30 s — the machine is thinking, not stuck.</p>
+        <button type="button" className="btn-cancel-build" onClick={onCancel}>
+          ✕ CANCEL BUILD
+        </button>
+      </div>
     </div>
   );
 }

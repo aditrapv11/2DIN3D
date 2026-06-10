@@ -32,6 +32,14 @@ const PRODUCT_SPECS: Record<Product, { min: number; max: number; def: number }> 
 const OUTLINE_FALLBACK: Rgb = [10, 10, 10];
 const SLOT_NAMES = ['Outline', 'Color 1', 'Color 2', 'Color 3'] as const;
 
+/**
+ * Client-side abort backstop for generate (CONTRACT.md): the server abandons
+ * at 90 s with a 504, so anything still in flight at 120 s is a lost cause.
+ */
+const GENERATE_TIMEOUT_MS = 120_000;
+const GENERATE_TIMEOUT_MESSAGE =
+  'the build was taking too long (>2 min) and was abandoned — try a smaller size or simpler artwork.';
+
 // ---------------------------------------------------------------------------
 // State machine: idle → analyzing → (pickingBackground ⇄) configuring →
 //                generating → result
@@ -86,6 +94,7 @@ type Action =
   | { type: 'GENERATE_START' }
   | { type: 'GENERATE_OK'; data: GenerateResponse; builtWith: string }
   | { type: 'GENERATE_FAIL'; message: string }
+  | { type: 'GENERATE_CANCEL' }
   | { type: 'RESET' };
 
 const initialState: State = {
@@ -208,6 +217,14 @@ function reducer(state: State, action: Action): State {
         phase: state.result ? 'result' : 'configuring',
         generateError: action.message,
       };
+    // User cancel is NOT an error: back to configuring exactly as it was —
+    // a previous result (if any) stays visible with its stale-banner behavior.
+    case 'GENERATE_CANCEL':
+      return {
+        ...state,
+        phase: state.result ? 'result' : 'configuring',
+        generateError: null,
+      };
     case 'RESET':
       return initialState;
   }
@@ -235,6 +252,10 @@ export default function App() {
   const { phase, analyze } = state;
   const spec = PRODUCT_SPECS[state.product];
   const resultRef = useRef<HTMLDivElement>(null);
+  /** AbortController for the in-flight generate run, if any. */
+  const generateAbortRef = useRef<AbortController | null>(null);
+  /** 120 s backstop timer for the in-flight generate run. */
+  const generateTimerRef = useRef<number | null>(null);
 
   // Effective base: coaster-only — bookmarks always send "none" (contract 400s otherwise).
   const effectiveBase: BaseShape = state.product === 'coaster' ? state.base : 'none';
@@ -286,20 +307,70 @@ export default function App() {
     };
   }, [analyze, state.product, state.lengthMm, effectiveBase, state.slots]);
 
-  /** Run a generate request (the CTA path and the islands fix-it share this). */
+  /**
+   * Run a generate request (the CTA path and the islands fix-it share this).
+   * One AbortController per run: starting a new run aborts any in-flight one
+   * (the superseded run goes quiet — see the `generateAbortRef` guards), the
+   * CANCEL BUILD button aborts without reason (AbortError → not an error),
+   * and a 120 s backstop timer aborts with a TimeoutError → real error state.
+   */
   const runGenerate = useCallback(async (req: GenerateRequest) => {
     const fingerprint = JSON.stringify(req);
+    // Supersede any in-flight run: abort it and drop its backstop timer.
+    generateAbortRef.current?.abort();
+    if (generateTimerRef.current !== null) {
+      window.clearTimeout(generateTimerRef.current);
+      generateTimerRef.current = null;
+    }
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
+    generateTimerRef.current = window.setTimeout(() => {
+      controller.abort(new DOMException('timeout', 'TimeoutError'));
+    }, GENERATE_TIMEOUT_MS);
     dispatch({ type: 'GENERATE_START' });
     try {
-      const data = await generateModel(req);
+      const data = await generateModel(req, controller.signal);
+      if (generateAbortRef.current !== controller) return; // superseded by a newer run
       dispatch({ type: 'GENERATE_OK', data, builtWith: fingerprint });
     } catch (err) {
-      dispatch({
-        type: 'GENERATE_FAIL',
-        message: err instanceof Error ? err.message : 'Generation failed — please try again.',
-      });
+      if (generateAbortRef.current !== controller) return; // superseded by a newer run
+      if (err instanceof Error && err.name === 'TimeoutError') {
+        // The 120 s backstop fired — this IS an error, with the retry path.
+        dispatch({ type: 'GENERATE_FAIL', message: GENERATE_TIMEOUT_MESSAGE });
+      } else if (err instanceof Error && err.name === 'AbortError') {
+        // User pressed CANCEL BUILD — not an error.
+        dispatch({ type: 'GENERATE_CANCEL' });
+      } else {
+        dispatch({
+          type: 'GENERATE_FAIL',
+          message: err instanceof Error ? err.message : 'Generation failed — please try again.',
+        });
+      }
+    } finally {
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+        if (generateTimerRef.current !== null) {
+          window.clearTimeout(generateTimerRef.current);
+          generateTimerRef.current = null;
+        }
+      }
     }
   }, []);
+
+  /** CANCEL BUILD: client-side abort — the server discards the orphaned result. */
+  const handleCancelBuild = useCallback(() => {
+    // No abort reason → AbortError → the catch above treats it as a user cancel.
+    generateAbortRef.current?.abort();
+  }, []);
+
+  // On unmount: kill the backstop timer and abandon any in-flight run.
+  useEffect(
+    () => () => {
+      if (generateTimerRef.current !== null) window.clearTimeout(generateTimerRef.current);
+      generateAbortRef.current?.abort();
+    },
+    [],
+  );
 
   const handleGenerate = useCallback(() => {
     if (request) void runGenerate(request);
@@ -480,7 +551,7 @@ export default function App() {
             </div>
 
             {phase === 'generating' ? (
-              <BuildProgress />
+              <BuildProgress onCancel={handleCancelBuild} />
             ) : (
               <div className="build-cta">
                 <button type="button" className="btn-press" onClick={handleGenerate} disabled={!request}>

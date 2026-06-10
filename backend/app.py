@@ -2,6 +2,8 @@
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 from pathlib import Path
 from typing import List, Literal
 
@@ -16,6 +18,8 @@ from pipeline import (palette, trace as trace_mod, build3mf, metrics, svggen,
 
 TTL_S = 3600
 MAX_UPLOAD = 20 * 1024 * 1024
+GEN_TIMEOUT_S = 90
+_gen_pool = ThreadPoolExecutor(max_workers=2)
 
 app = FastAPI(title="png-to-3mf")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"],
@@ -153,6 +157,26 @@ def generate(req: GenerateReq):
         raise HTTPException(400, "Base shapes are only available for coasters.")
     groups = [g.model_dump() for g in req.groups if g.clusterIds]
 
+    # hard time cap: the pipeline is bounded by the 1600 px decode cap, but a
+    # pathological input must not hold a request thread forever. The worker
+    # thread itself can't be killed - on timeout it finishes in the
+    # background and its result is discarded.
+    future = _gen_pool.submit(_run_pipeline, req, img, groups)
+    try:
+        payload, data = future.result(timeout=GEN_TIMEOUT_S)
+    except FuturesTimeout:
+        raise HTTPException(
+            504, f"Generation took longer than {GEN_TIMEOUT_S} s and was "
+                 f"abandoned - try a smaller size or simpler artwork.")
+
+    job_id = str(uuid.uuid4())
+    _jobs[job_id] = {"ts": time.time(), "data": data, "product": req.product,
+                     "name": img.get("name", "artwork")}
+    return {"jobId": job_id, **payload}
+
+
+def _run_pipeline(req, img, groups):
+    """The CPU-heavy part of generate; runs in _gen_pool under GEN_TIMEOUT_S."""
     mm = base_mod.art_scale(req.base, img["alpha"], req.length_mm)
     traced = trace_mod.trace(img["rgba"], img["alpha"], groups,
                              img["clusters"], mm_per_px=mm)
@@ -163,9 +187,6 @@ def generate(req: GenerateReq):
 
     displays = {g["name"]: g["display"] for g in groups}
     fid = metrics.fidelity(traced)
-    job_id = str(uuid.uuid4())
-    _jobs[job_id] = {"ts": time.time(), "data": data, "product": req.product,
-                     "name": img.get("name", "artwork")}
 
     islands = (1 if base_poly is not None
                else len(traced["sil"].geoms))
@@ -179,7 +200,6 @@ def generate(req: GenerateReq):
     p = build3mf.PRODUCTS[req.product]
     by_name = {pt["name"]: pt for pt in parts}
     return {
-        "jobId": job_id,
         "svg": svggen.render_svg(traced, displays, base_poly=base_poly),
         "dims": {"x_mm": round(dims_x, 1),
                  "y_mm": round(dims_y, 1),
@@ -198,7 +218,7 @@ def generate(req: GenerateReq):
         "islands": islands,
         "warnings": warnings,
         "notes": traced["notes"],
-    }
+    }, data
 
 
 @app.get("/api/download/{job_id}")

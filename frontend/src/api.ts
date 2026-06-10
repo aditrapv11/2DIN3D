@@ -193,12 +193,21 @@ export async function analyzePng(input: File | ReanalyzeParams): Promise<Analyze
   return (await res.json()) as AnalyzeResult;
 }
 
-/** POST /api/generate — synchronous, ~5–30 s. */
-export async function generateModel(req: GenerateRequest): Promise<GenerateResponse> {
+/**
+ * POST /api/generate — synchronous, typically 2–10 s. The server abandons
+ * generations after 90 s and returns 504 with an actionable `detail` (which
+ * surfaces through `parseError` like any other error body); the caller should
+ * also enforce its own ~120 s abort via `signal` as a backstop.
+ */
+export async function generateModel(
+  req: GenerateRequest,
+  signal?: AbortSignal,
+): Promise<GenerateResponse> {
   const res = await fetch('/api/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
+    signal,
   });
   if (!res.ok) await parseError(res);
   return (await res.json()) as GenerateResponse;

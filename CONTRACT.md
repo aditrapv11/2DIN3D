@@ -85,7 +85,12 @@ artwork. With a base, `length_mm` is the BASE size (disc diameter / square
 side) and the artwork auto-scales to fit inside a fixed 3 mm rim margin.
 `base` is optional and defaults to `"none"`.
 Every cluster id from analyze must appear in exactly one group.
-Synchronous; takes ~5–30 s. Frontend shows a progress state.
+Synchronous; typically 2–10 s. Frontend shows a progress state with a
+CANCEL button (client-side abort — the server discards the orphaned result).
+The server abandons generations after **90 s** and returns 504 with an
+actionable `detail`; the client should also enforce its own ~120 s abort as
+a backstop. Uploads are downscaled to 1600 px on the longest side at
+analyze time, which bounds normal generation well under the cap.
 
 Response 200:
 ```json

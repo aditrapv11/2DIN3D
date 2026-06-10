@@ -15,16 +15,25 @@ class PaletteError(ValueError):
     pass
 
 
+MAX_DECODE_PX = 1600  # longest side; ~0.1 mm/px at coaster scale, below the
+                      # nozzle width - caps worst-case pipeline time at the source
+
+
 def decode_rgba(png_bytes):
-    """Decode a PNG to an RGBA array. No transparency requirements here -
-    background removal may still create the alpha channel."""
+    """Decode a PNG to an RGBA array, downscaled to MAX_DECODE_PX.
+
+    No transparency requirements here - background removal may still create
+    the alpha channel."""
     try:
         img = Image.open(io.BytesIO(png_bytes))
     except Exception:
         raise PaletteError("Could not read the file as an image.")
     if img.format != "PNG":
         raise PaletteError("Please upload a PNG file.")
-    return np.array(img.convert("RGBA"))
+    img = img.convert("RGBA")
+    if max(img.size) > MAX_DECODE_PX:
+        img.thumbnail((MAX_DECODE_PX, MAX_DECODE_PX), Image.LANCZOS)
+    return np.array(img)
 
 
 def opaque_share(arr):
