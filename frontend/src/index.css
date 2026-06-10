@@ -856,6 +856,14 @@ p.slot-note {
   transition: transform 0.12s, outline-color 0.12s;
 }
 
+.chip[draggable='true'] {
+  cursor: grab;
+}
+
+.chip[draggable='true']:active {
+  cursor: grabbing;
+}
+
 .chip:hover {
   transform: scale(1.15);
 }
