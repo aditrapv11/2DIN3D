@@ -561,9 +561,13 @@ export default function App() {
   }, [analyze, state.product, state.lengthMm, state.slots, runGenerate]);
 
   // count only slots that will actually print (empty groups are sent for
-  // slot numbering but dropped by the backend)
+  // slot numbering but dropped by the backend). With a base, the Outline slot
+  // always prints even with no cluster mapped to it — base − colors IS its
+  // geometry, so a text-only sign is plaque + text: two filaments.
   const groupCount = request
-    ? request.groups.filter((g) => g.clusterIds.length > 0).length
+    ? request.groups.filter(
+        (g, i) => g.clusterIds.length > 0 || (i === 0 && request.base !== 'none'),
+      ).length
     : 0;
   const stale =
     state.result !== null && state.builtWith !== null && request !== null
