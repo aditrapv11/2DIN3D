@@ -6,3 +6,4 @@ backend/test_mullet.3mf
 backend/test_mullet_hand.3mf
 backend/test_mullet.svg
 .env
+backend/test_*.3mf
