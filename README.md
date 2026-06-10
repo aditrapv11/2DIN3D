@@ -13,8 +13,14 @@ Core invariant: black/Outline = silhouette − colors, so regions tile exactly.
 - `backend/` — FastAPI app + `pipeline/` (palette extraction, trace, 3MF build,
   quality metrics, SVG preview). Serves `frontend/dist` when built.
 - `frontend/` — Vite + React + TS single-page flow: upload → merge colors to
-  4 AMS slots → product + length → generate → preview/metrics → download.
+  4 AMS slots → product + length (+ coaster base: none/disc/rounded square) →
+  generate → flat SVG + three.js 3D preview / metrics → download.
 - `CONTRACT.md` — the API contract both halves are built against.
+
+Coasters can take a base shape behind the art (disc or rounded square,
+`length_mm` = base size, art auto-fits inside a 3 mm rim). Without a base,
+artwork whose silhouette is disconnected prints as loose pieces — the
+response's `islands` count + warning flags this.
 
 ## Run locally
 ```
@@ -27,8 +33,9 @@ cd ../frontend && npm install && npm run dev
 ```
 
 ## Regression tests
-`backend/test_mullet.py` (auto palette) and `backend/test_mullet_handpalette.py`
-(original hand-tuned palette) run the pipeline on `Downloads/mulletfish.png`.
+`backend/test_mullet.py` (auto palette), `backend/test_mullet_handpalette.py`
+(original hand-tuned palette) and `backend/test_base.py` (base shapes +
+islands guard) run the pipeline on `Downloads/mulletfish.png`.
 The hand-palette run must stay at ≈26–27 mm² black-over-color, ≈140 mm²
 color-over-black, smoothness ≤ 2%, manifold 0 boundary / 0 duplicate edges.
 Coaster build self-checks: Σ part volumes == solid silhouette extrusion.

@@ -36,13 +36,19 @@ JSON body:
 {
   "imageId": "uuid",
   "product": "bookmark",          // "bookmark" | "coaster"
-  "length_mm": 240,               // longest side of the artwork bbox, mm
+  "length_mm": 240,               // see length semantics below
+  "base": "none",                 // "none" | "disc" | "square" — coaster only;
+                                  // 400 if non-none with product=bookmark
   "groups": [                     // 2-4 groups; index 0 MUST be the outline/backing
     { "name": "Outline", "clusterIds": [0], "display": [10, 10, 10] },
     { "name": "Color 1", "clusterIds": [2, 4], "display": [200, 95, 60] }
   ]
 }
 ```
+Length semantics: with `base: "none"`, `length_mm` is the longest side of the
+artwork. With a base, `length_mm` is the BASE size (disc diameter / square
+side) and the artwork auto-scales to fit inside a fixed 3 mm rim margin.
+`base` is optional and defaults to `"none"`.
 Every cluster id from analyze must appear in exactly one group.
 Synchronous; takes ~5–30 s. Frontend shows a progress state.
 
@@ -64,12 +70,18 @@ Response 200:
     "boundary_edges": 0,
     "duplicate_edges": 0
   },
+  "islands": 1,                     // disconnected silhouette piece count.
+                                    // >1 without a base => model prints as
+                                    // separate loose pieces; UI should surface
+                                    // this prominently (and suggest a base for
+                                    // coasters). With a base it is always 1.
   "warnings": ["dropped 3 sub-printable Color 1 fragment(s)"]
 }
 ```
 - `svg`: layered true-scale preview (mm viewBox), render order Outline → colors,
   displayed in artwork orientation (NOT mirrored — mirroring happens only inside
-  the 3MF). Render inline.
+  the 3MF). Render inline. When a base is requested, the base shape is included
+  as the bottom layer (Outline color) and `dims` reflect the base size.
 - `parts` are in 3MF part order — that's the order Bambu maps filaments
   (slot 1 = Outline/black backing).
 

@@ -120,14 +120,16 @@ def classify(rgba, alpha, groups, clusters):
     return label
 
 
-def trace(rgba, alpha, groups, clusters, target_len_mm):
+def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
     """Run the full trace. groups[0] must be the Outline group.
 
+    Scale comes from mm_per_px if given (base-shape flows compute it from the
+    base size and rim margin), else from target_len_mm / longest side.
     Returns dict with regions {group name -> MultiPolygon}, part order, sil,
     MM (mm per px), W, H, label map, and warnings.
     """
     H, W = alpha.shape
-    MM = target_len_mm / max(W, H)
+    MM = mm_per_px if mm_per_px is not None else target_len_mm / max(W, H)
     warnings = []
 
     label = classify(rgba, alpha, groups, clusters)

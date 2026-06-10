@@ -7,6 +7,13 @@ export type Rgb = [number, number, number];
 
 export type Product = 'bookmark' | 'coaster';
 
+/**
+ * Coaster base shape. "none" = silhouette only; "disc" / "square" inlay the
+ * artwork in a solid base (length_mm becomes the base size, artwork
+ * auto-scales to fit inside a 3 mm rim). 400 if non-none with product=bookmark.
+ */
+export type BaseShape = 'none' | 'disc' | 'square';
+
 /** A dominant color extracted from the opaque pixels (k-means, up to 8). */
 export interface Cluster {
   id: number;
@@ -35,8 +42,13 @@ export interface AnalyzeResponse {
 export interface GenerateRequest {
   imageId: string;
   product: Product;
-  /** Longest side of the artwork bounding box, in mm. */
+  /**
+   * With base "none": longest side of the artwork bounding box, in mm.
+   * With a base: the BASE size (disc diameter / square side), in mm.
+   */
   length_mm: number;
+  /** Coaster only; optional, defaults to "none". */
+  base?: BaseShape;
   /** 2–4 groups; index 0 MUST be the outline/backing. */
   groups: ColorGroup[];
 }
@@ -73,6 +85,11 @@ export interface GenerateResponse {
   dims: Dims;
   parts: Part[];
   metrics: Metrics;
+  /**
+   * Disconnected silhouette piece count. >1 without a base means the model
+   * prints as separate loose pieces. With a base it is always 1.
+   */
+  islands: number;
   warnings: string[];
 }
 

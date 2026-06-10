@@ -16,6 +16,9 @@ from collections import Counter
 from shapely import set_precision
 from shapely.geometry import MultiPolygon
 from shapely.geometry.polygon import orient
+from shapely.ops import unary_union
+
+from .trace import _as_mp
 
 PRODUCTS = {
     'bookmark': {'t_color': 0.6, 't_total': 1.2},
@@ -128,14 +131,23 @@ def _verify(meshes):
             'volume_mm3': vol_t}
 
 
-def build(traced, product, title):
-    """Build the 3MF. Returns (bytes, parts_info, manifold_stats, warnings)."""
+def build(traced, product, title, base_poly=None):
+    """Build the 3MF. Returns (bytes, parts_info, manifold_stats, warnings).
+
+    With base_poly (coaster base shape, px coords) the backing becomes
+    base - colors and the slab covers the whole base instead of the
+    silhouette - same stacked-shells structure, bigger canvas."""
     p = PRODUCTS[product]
     t_color, t_total = p['t_color'], p['t_total']
     regions, sil = dict(traced['regions']), traced['sil']
     MM, W, H = traced['MM'], traced['W'], traced['H']
     order = traced['order']
     warnings = []
+
+    if base_poly is not None:
+        colors = unary_union([regions[n] for n in order if n != 'Outline'])
+        regions['Outline'] = _as_mp(base_poly.difference(colors).buffer(0))
+        sil = MultiPolygon([base_poly])
 
     if sil.geom_type == 'Polygon':
         sil = MultiPolygon([sil])

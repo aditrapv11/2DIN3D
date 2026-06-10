@@ -685,6 +685,87 @@ body::after {
   line-height: 1.4;
 }
 
+/* ── base shape picker (coaster only) ─────────────────────────────────── */
+
+.base-block {
+  outline: none;
+}
+
+.base-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+}
+
+.base-opt {
+  font-family: var(--body);
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  padding: 12px 10px 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  transition: color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+
+.base-opt + .base-opt {
+  border-left: 1px solid var(--line);
+}
+
+.base-opt:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.base-opt.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+
+.base-opt:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.base-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.base-icon {
+  width: 34px;
+  height: 34px;
+}
+
+.base-opt-label {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.07em;
+}
+
+.base-opt-sub {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+}
+
+.base-opt.is-active .base-opt-sub {
+  color: var(--muted);
+}
+
+.base-note {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
 /* ── size slider ──────────────────────────────────────────────────────── */
 
 .size-block {
@@ -965,6 +1046,191 @@ body::after {
   font-style: normal;
   color: var(--faint);
   font-size: 11px;
+}
+
+/* FLAT ↔ 3D view switch */
+
+.view-switch {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 2;
+  display: flex;
+  border: 1px solid var(--line-strong);
+  background: rgba(14, 12, 9, 0.85);
+}
+
+.view-tab {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  padding: 6px 14px;
+  cursor: pointer;
+  transition: color 0.15s, background-color 0.15s;
+}
+
+.view-tab + .view-tab {
+  border-left: 1px solid var(--line-strong);
+}
+
+.view-tab:hover {
+  color: var(--text);
+}
+
+.view-tab.is-active {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+.view-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 3D stage */
+
+.is-hidden {
+  display: none !important;
+}
+
+.stage-3d-host,
+.stage-3d-wrap {
+  width: 100%;
+}
+
+.stage-3d-wrap {
+  position: relative;
+}
+
+.stage-3d {
+  width: 100%;
+  height: 420px;
+}
+
+.stage-3d canvas {
+  display: block;
+  outline: none;
+  cursor: grab;
+}
+
+.stage-3d canvas:active {
+  cursor: grabbing;
+}
+
+.stage-3d-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.stage-3d-host .stage-3d-overlay {
+  position: static;
+  height: 420px;
+}
+
+.stage-3d-msg {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.stage-3d-err {
+  color: var(--warn);
+}
+
+.stage-3d-hint {
+  position: absolute;
+  bottom: 8px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  pointer-events: none;
+}
+
+/* ── islands hazard callout ───────────────────────────────────────────── */
+
+.island-warn {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  border: 1px solid var(--warn);
+  background:
+    linear-gradient(rgba(20, 17, 13, 0.92), rgba(20, 17, 13, 0.92)),
+    repeating-linear-gradient(-45deg, var(--warn) 0 14px, transparent 14px 28px);
+  border-left: 8px solid var(--warn);
+  padding: 14px 18px;
+  animation: rise 0.35s ease both;
+}
+
+.island-warn-tag {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--accent-ink);
+  background: var(--warn);
+  padding: 4px 10px;
+  flex: none;
+}
+
+.island-warn-body {
+  flex: 1;
+  min-width: 240px;
+}
+
+.island-warn-text {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.island-warn-text + .island-warn-text {
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.island-warn-text strong {
+  color: var(--warn);
+}
+
+.island-warn-fix {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: 0.07em;
+  color: var(--accent-ink);
+  background: var(--warn);
+  border: none;
+  padding: 10px 18px;
+  cursor: pointer;
+  transition: filter 0.12s, transform 0.12s;
+  box-shadow: 0 3px 0 #9c7314;
+}
+
+.island-warn-fix:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.island-warn-fix:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #9c7314;
 }
 
 .warn-chips {

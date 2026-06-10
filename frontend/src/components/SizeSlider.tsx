@@ -1,9 +1,13 @@
+import type { BaseShape } from '../api';
+
 interface Props {
   lengthMm: number;
   min: number;
   max: number;
   widthPx: number;
   heightPx: number;
+  /** Effective base shape ("none" for bookmarks). Shifts the length semantics. */
+  base: BaseShape;
   disabled: boolean;
   onChange: (mm: number) => void;
 }
@@ -15,12 +19,21 @@ export function scaledDims(lengthMm: number, widthPx: number, heightPx: number):
   return { w: (lengthMm * widthPx) / heightPx, h: lengthMm };
 }
 
-export default function SizeSlider({ lengthMm, min, max, widthPx, heightPx, disabled, onChange }: Props) {
-  const { w, h } = scaledDims(lengthMm, widthPx, heightPx);
+export default function SizeSlider({ lengthMm, min, max, widthPx, heightPx, base, disabled, onChange }: Props) {
+  // With a base, length_mm IS the base footprint (disc diameter / square side):
+  // the artwork auto-scales to fit inside a 3 mm rim. Without one, it's the
+  // longest side of the artwork bounding box.
+  const hasBase = base !== 'none';
+  const { w, h } = hasBase
+    ? { w: lengthMm, h: lengthMm }
+    : scaledDims(lengthMm, widthPx, heightPx);
+  const label = hasBase
+    ? `COASTER SIZE — ${base === 'disc' ? 'DISC DIAMETER' : 'SIDE LENGTH'}`
+    : 'LONGEST SIDE';
   return (
     <div className="size-block">
       <div className="size-head">
-        <span className="micro-label">LONGEST SIDE</span>
+        <span className="micro-label">{label}</span>
         <span className="size-readout">
           {lengthMm}<small> mm</small>
         </span>
@@ -33,13 +46,13 @@ export default function SizeSlider({ lengthMm, min, max, widthPx, heightPx, disa
         step={1}
         value={lengthMm}
         disabled={disabled}
-        aria-label="Longest side in millimeters"
+        aria-label={hasBase ? 'Base size in millimeters' : 'Longest side in millimeters'}
         onChange={(e) => onChange(Number(e.target.value))}
       />
       <div className="size-foot">
         <span className="size-bound">{min} mm</span>
         <span className="size-dims">
-          ≙ {w.toFixed(1)} × {h.toFixed(1)} mm
+          ≙ {w.toFixed(1)} × {h.toFixed(1)} mm{hasBase ? ' base' : ''}
         </span>
         <span className="size-bound">{max} mm</span>
       </div>

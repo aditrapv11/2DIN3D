@@ -1,7 +1,16 @@
-import { useCallback, useMemo, useReducer } from 'react';
-import type { AnalyzeResponse, ColorGroup, GenerateRequest, GenerateResponse, Product, Rgb } from './api';
+import { useCallback, useMemo, useReducer, useRef } from 'react';
+import type {
+  AnalyzeResponse,
+  BaseShape,
+  ColorGroup,
+  GenerateRequest,
+  GenerateResponse,
+  Product,
+  Rgb,
+} from './api';
 import { analyzePng, generateModel } from './api';
 import { dominantDisplay } from './color';
+import BaseShapePicker from './components/BaseShapePicker';
 import BuildProgress from './components/BuildProgress';
 import GroupMapper, { type GroupSlot } from './components/GroupMapper';
 import ProductPicker from './components/ProductPicker';
@@ -37,6 +46,8 @@ interface State {
   slots: GroupSlot[];
   product: Product;
   lengthMm: number;
+  /** Coaster base shape; bookmarks always send "none". */
+  base: BaseShape;
   // output
   result: GenerateResponse | null;
   /** Snapshot of the request that produced `result`, to flag stale builds. */
@@ -50,6 +61,7 @@ type Action =
   | { type: 'MOVE_CLUSTER'; clusterId: number; slotIndex: number }
   | { type: 'SET_PRODUCT'; product: Product }
   | { type: 'SET_LENGTH'; lengthMm: number }
+  | { type: 'SET_BASE'; base: BaseShape }
   | { type: 'GENERATE_START' }
   | { type: 'GENERATE_OK'; data: GenerateResponse; builtWith: string }
   | { type: 'GENERATE_FAIL'; message: string }
@@ -64,6 +76,7 @@ const initialState: State = {
   slots: SLOT_NAMES.map((name) => ({ name, clusterIds: [] })),
   product: 'bookmark',
   lengthMm: PRODUCT_SPECS.bookmark.def,
+  base: 'none',
   result: null,
   builtWith: null,
 };
@@ -98,6 +111,7 @@ function reducer(state: State, action: Action): State {
         slots: slotsFromAnalyze(action.data),
         product: 'bookmark',
         lengthMm: PRODUCT_SPECS.bookmark.def,
+        base: 'none',
         result: null,
         builtWith: null,
       };
@@ -119,6 +133,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, product: action.product, lengthMm: PRODUCT_SPECS[action.product].def };
     case 'SET_LENGTH':
       return { ...state, lengthMm: action.lengthMm };
+    case 'SET_BASE':
+      return { ...state, base: action.base };
     case 'GENERATE_START':
       return { ...state, phase: 'generating', generateError: null };
     case 'GENERATE_OK':
@@ -153,6 +169,10 @@ export default function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const { phase, analyze } = state;
   const spec = PRODUCT_SPECS[state.product];
+  const baseBlockRef = useRef<HTMLDivElement>(null);
+
+  // Effective base: coaster-only — bookmarks always send "none" (contract 400s otherwise).
+  const effectiveBase: BaseShape = state.product === 'coaster' ? state.base : 'none';
 
   const handleFile = useCallback(async (file: File) => {
     dispatch({ type: 'ANALYZE_START', fileName: file.name });
@@ -173,9 +193,10 @@ export default function App() {
       imageId: analyze.imageId,
       product: state.product,
       length_mm: state.lengthMm,
+      base: effectiveBase,
       groups: buildGroups(state.slots, analyze),
     };
-  }, [analyze, state.product, state.lengthMm, state.slots]);
+  }, [analyze, state.product, state.lengthMm, effectiveBase, state.slots]);
 
   const handleGenerate = useCallback(async () => {
     if (!request) return;
@@ -192,13 +213,37 @@ export default function App() {
     }
   }, [request]);
 
+  /** One-click fix from the islands warning: disc base + jump to the toggle. */
+  const handleAddBase = useCallback(() => {
+    // The warning's action only exists for coaster builds; if the product
+    // picker drifted to bookmark since, bring it back so the toggle is visible.
+    if (state.product !== 'coaster') dispatch({ type: 'SET_PRODUCT', product: 'coaster' });
+    dispatch({ type: 'SET_BASE', base: 'disc' });
+    requestAnimationFrame(() => {
+      const block = baseBlockRef.current;
+      if (!block) return;
+      block.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      block.querySelector<HTMLButtonElement>('button[data-base="disc"]')?.focus({ preventScroll: true });
+    });
+  }, [state.product]);
+
   const groupCount = request ? request.groups.length : 0;
   const stale =
     state.result !== null && state.builtWith !== null && request !== null
       ? JSON.stringify(request) !== state.builtWith
       : false;
   const busy = phase === 'generating';
-  const dims = analyze ? scaledDims(state.lengthMm, analyze.width_px, analyze.height_px) : null;
+  // With a base, the footprint is the base itself (length × length); the
+  // artwork auto-scales to fit inside its 3 mm rim.
+  const dims = analyze
+    ? effectiveBase !== 'none'
+      ? { w: state.lengthMm, h: state.lengthMm }
+      : scaledDims(state.lengthMm, analyze.width_px, analyze.height_px)
+    : null;
+  /** Base shape the current result was built with (from the request snapshot). */
+  const builtBase: BaseShape = state.builtWith
+    ? ((JSON.parse(state.builtWith) as GenerateRequest).base ?? 'none')
+    : 'none';
 
   return (
     <div className="shell">
@@ -271,12 +316,27 @@ export default function App() {
               onChange={(p) => dispatch({ type: 'SET_PRODUCT', product: p })}
             />
 
+            {state.product === 'coaster' && (
+              <>
+                <div className="step-sub">
+                  <span className="micro-label">BASE</span>
+                </div>
+                <BaseShapePicker
+                  ref={baseBlockRef}
+                  value={state.base}
+                  disabled={busy}
+                  onChange={(b) => dispatch({ type: 'SET_BASE', base: b })}
+                />
+              </>
+            )}
+
             <SizeSlider
               lengthMm={state.lengthMm}
               min={spec.min}
               max={spec.max}
               widthPx={analyze.width_px}
               heightPx={analyze.height_px}
+              base={effectiveBase}
               disabled={busy}
               onChange={(mm) => dispatch({ type: 'SET_LENGTH', lengthMm: mm })}
             />
@@ -322,7 +382,19 @@ export default function App() {
               </div>
             )}
 
-            {state.result && phase === 'result' && <ResultPanel result={state.result} stale={stale} />}
+            {state.result && phase === 'result' && (
+              <ResultPanel
+                result={state.result}
+                stale={stale}
+                product={
+                  state.builtWith
+                    ? (JSON.parse(state.builtWith) as GenerateRequest).product
+                    : state.product
+                }
+                builtBase={builtBase}
+                onAddBase={handleAddBase}
+              />
+            )}
 
             {state.result && phase === 'result' && (
               <div className="restart-row">

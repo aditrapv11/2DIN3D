@@ -1,10 +1,19 @@
-import type { GenerateResponse, Metrics } from '../api';
+import { lazy, Suspense, useState } from 'react';
+import type { BaseShape, GenerateResponse, Metrics, Product } from '../api';
 import { downloadUrl } from '../api';
 import { inkOn, rgbCss } from '../color';
+
+// three.js lands in its own chunk, fetched only when the 3D tab first opens.
+const Preview3D = lazy(() => import('./Preview3D'));
 
 interface Props {
   result: GenerateResponse;
   stale: boolean;
+  product: Product;
+  /** Base shape the result was built with ("none" for bookmarks). */
+  builtBase: BaseShape;
+  /** Coaster fix-it: set base to disc + jump to the base toggle. */
+  onAddBase: () => void;
 }
 
 function fmt(n: number, digits = 1): string {
@@ -85,25 +94,112 @@ function MetricsPanel({ m }: { m: Metrics }) {
   );
 }
 
-export default function ResultPanel({ result, stale }: Props) {
-  const { dims, parts, metrics, warnings, svg, jobId } = result;
+/** Hero with the FLAT ↔ 3D switch; keyed by jobId so a new build resets it. */
+function ResultHero({ result }: { result: GenerateResponse }) {
+  const { svg, dims, parts, jobId } = result;
+  const [view, setView] = useState<'flat' | '3d'>('flat');
+  const [opened3d, setOpened3d] = useState(false);
+
+  const show3d = (v: 'flat' | '3d') => {
+    setView(v);
+    if (v === '3d') setOpened3d(true);
+  };
+
+  return (
+    <div className="result-hero">
+      <div className="view-switch" role="tablist" aria-label="Preview mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'flat'}
+          className={`view-tab${view === 'flat' ? ' is-active' : ''}`}
+          onClick={() => show3d('flat')}
+        >
+          FLAT
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === '3d'}
+          className={`view-tab${view === '3d' ? ' is-active' : ''}`}
+          onClick={() => show3d('3d')}
+        >
+          3D
+        </button>
+      </div>
+
+      <div className={`svg-stage checker${view === 'flat' ? '' : ' is-hidden'}`} dangerouslySetInnerHTML={{ __html: svg }} />
+      {opened3d && (
+        <div className={view === '3d' ? 'stage-3d-host' : 'stage-3d-host is-hidden'}>
+          <Suspense
+            fallback={
+              <div className="stage-3d-overlay">
+                <span className="dz-spinner" aria-hidden="true" />
+                <span className="stage-3d-msg">loading the 3D viewer…</span>
+              </div>
+            }
+          >
+            <Preview3D jobId={jobId} parts={parts} dims={dims} />
+          </Suspense>
+        </div>
+      )}
+
+      <div className="dims-readout">
+        <span>{fmt(dims.x_mm)}</span>
+        <em>×</em>
+        <span>{fmt(dims.y_mm)}</span>
+        <em>×</em>
+        <span>{fmt(dims.z_mm)}</span>
+        <em>mm</em>
+      </div>
+    </div>
+  );
+}
+
+/** Hazard callout for a multi-piece silhouette built without a base. */
+function IslandsWarning({
+  islands,
+  product,
+  onAddBase,
+}: {
+  islands: number;
+  product: Product;
+  onAddBase: () => void;
+}) {
+  return (
+    <div className="island-warn" role="alert">
+      <span className="island-warn-tag">⚠ LOOSE PARTS</span>
+      <div className="island-warn-body">
+        <p className="island-warn-text">
+          This artwork&apos;s silhouette is <strong>{islands} separate pieces</strong> — they&apos;ll
+          print as {islands} loose parts.
+        </p>
+        {product === 'coaster' && (
+          <p className="island-warn-text">Add a disc or square base to connect them.</p>
+        )}
+      </div>
+      {product === 'coaster' && (
+        <button type="button" className="island-warn-fix" onClick={onAddBase}>
+          ⊙ ADD A DISC BASE
+        </button>
+      )}
+    </div>
+  );
+}
+
+export default function ResultPanel({ result, stale, product, builtBase, onAddBase }: Props) {
+  const { parts, metrics, warnings, jobId, islands } = result;
   return (
     <div className={`result${stale ? ' is-stale' : ''}`}>
       {stale && (
         <div className="stale-banner">settings changed since this build — re-generate to refresh it</div>
       )}
 
-      <div className="result-hero">
-        <div className="svg-stage checker" dangerouslySetInnerHTML={{ __html: svg }} />
-        <div className="dims-readout">
-          <span>{fmt(dims.x_mm)}</span>
-          <em>×</em>
-          <span>{fmt(dims.y_mm)}</span>
-          <em>×</em>
-          <span>{fmt(dims.z_mm)}</span>
-          <em>mm</em>
-        </div>
-      </div>
+      <ResultHero key={jobId} result={result} />
+
+      {islands > 1 && builtBase === 'none' && (
+        <IslandsWarning islands={islands} product={product} onAddBase={onAddBase} />
+      )}
 
       {warnings.length > 0 && (
         <div className="warn-chips">

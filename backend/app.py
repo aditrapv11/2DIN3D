@@ -10,7 +10,8 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from pipeline import palette, trace as trace_mod, build3mf, metrics, svggen
+from pipeline import (palette, trace as trace_mod, build3mf, metrics, svggen,
+                      base as base_mod)
 
 TTL_S = 3600
 MAX_UPLOAD = 20 * 1024 * 1024
@@ -39,6 +40,7 @@ class GenerateReq(BaseModel):
     imageId: str
     product: Literal["bookmark", "coaster"]
     length_mm: float = Field(gt=10, le=250)
+    base: Literal["none", "disc", "square"] = "none"
     groups: List[Group] = Field(min_length=2, max_length=4)
 
 
@@ -80,25 +82,45 @@ def generate(req: GenerateReq):
                                  "exactly one group.")
     if not req.groups[0].clusterIds:
         raise HTTPException(400, "The Outline group needs at least one color.")
+    if req.base != "none" and req.product != "coaster":
+        raise HTTPException(400, "Base shapes are only available for coasters.")
     groups = [g.model_dump() for g in req.groups if g.clusterIds]
 
+    mm = base_mod.art_scale(req.base, img["alpha"], req.length_mm)
     traced = trace_mod.trace(img["rgba"], img["alpha"], groups,
-                             img["clusters"], req.length_mm)
+                             img["clusters"], mm_per_px=mm)
+    base_poly = base_mod.make_base(req.base, img["alpha"], mm, req.length_mm)
     data, parts, manifold, build_warnings = build3mf.build(
-        traced, req.product, f"{req.product} from png-to-3mf")
+        traced, req.product, f"{req.product} from png-to-3mf",
+        base_poly=base_poly)
 
     displays = {g["name"]: g["display"] for g in groups}
     fid = metrics.fidelity(traced)
     job_id = str(uuid.uuid4())
     _jobs[job_id] = {"ts": time.time(), "data": data, "product": req.product}
 
+    islands = (1 if base_poly is not None
+               else len(traced["sil"].geoms))
+    warnings = traced["warnings"] + build_warnings
+    if islands > 1:
+        msg = (f"artwork silhouette is {islands} disconnected pieces - "
+               f"they will print as {islands} loose parts")
+        if req.product == "coaster":
+            msg += "; add a disc or square base to connect them"
+        warnings.append(msg)
+
+    if base_poly is not None:
+        bx0, by0, bx1, by1 = base_poly.bounds
+        dims_x, dims_y = (bx1 - bx0) * mm, (by1 - by0) * mm
+    else:
+        dims_x, dims_y = traced["W"] * mm, traced["H"] * mm
     p = build3mf.PRODUCTS[req.product]
     by_name = {pt["name"]: pt for pt in parts}
     return {
         "jobId": job_id,
-        "svg": svggen.render_svg(traced, displays),
-        "dims": {"x_mm": round(traced["W"] * traced["MM"], 1),
-                 "y_mm": round(traced["H"] * traced["MM"], 1),
+        "svg": svggen.render_svg(traced, displays, base_poly=base_poly),
+        "dims": {"x_mm": round(dims_x, 1),
+                 "y_mm": round(dims_y, 1),
                  "z_mm": p["t_total"]},
         "parts": [{"name": n, "display": displays[n],
                    "area_mm2": by_name[n]["area_mm2"],
@@ -111,7 +133,8 @@ def generate(req: GenerateReq):
             "boundary_edges": manifold["boundary"],
             "duplicate_edges": manifold["dup"],
         },
-        "warnings": traced["warnings"] + build_warnings,
+        "islands": islands,
+        "warnings": warnings,
     }
 
 
