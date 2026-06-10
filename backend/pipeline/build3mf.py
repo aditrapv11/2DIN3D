@@ -152,14 +152,20 @@ def build(traced, product, title, base_poly=None):
     if sil.geom_type == 'Polygon':
         sil = MultiPolygon([sil])
 
-    # split point-contacts between stroke regions where strokes touch
-    # (~0.02 mm open, invisible at print scale; defined in mm so it survives
-    # any target length - 0.1 px was only right at the 240 mm validation scale)
+    # split point-contacts in EVERY part (~0.02 mm open, invisible at print
+    # scale): strokes touching strokes, and - the pandemonium case - letter
+    # holes touching their parent ring at a point. Point contacts break both
+    # earcut caps (silently dropped triangles) and wall manifoldness, so no
+    # ring may touch another ring anywhere. Also drops sub-0.04 mm slivers.
     eps = 0.02 / MM  # px
-    b = regions['Outline'].buffer(-eps).buffer(eps).simplify(0.01 / MM)
-    if b.geom_type == 'Polygon':
-        b = MultiPolygon([b])
-    regions['Outline'] = b
+    simp = 0.01 / MM
+
+    def pinch_open(mp):
+        return _as_mp(mp.buffer(-eps).buffer(eps).simplify(simp))
+
+    for name in list(regions):
+        regions[name] = pinch_open(regions[name])
+    sil = pinch_open(sil)
 
     # snap every part to a 0.5 um grid (px units here) so shapely resolves
     # zero-width spurs / near-coincident points BEFORE meshing - otherwise the

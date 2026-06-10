@@ -161,16 +161,21 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
     # drop color fragments too narrow for the nozzle: the slicer would skip
     # them, leaving recessed pits; flat black there is cleaner
     half_line_px = HALF_LINE_MM / MM
+    drops = {}
     for name in color_names:
         keep = [p for p in regions[name].geoms
                 if not (p.buffer(-half_line_px).is_empty
                         and p.area * MM * MM < 0.5)]
         dropped = len(regions[name].geoms) - len(keep)
         if dropped:
-            warnings.append(
-                f'{dropped} tiny {name} detail(s) are too small to print '
-                f'and will show in the outline/backing color instead')
+            drops[name] = dropped
         regions[name] = MultiPolygon(keep)
+    if drops:
+        total = sum(drops.values())
+        detail = ', '.join(f'{n} ×{c}' for n, c in drops.items())
+        warnings.append(
+            f'{total} tiny detail(s) ({detail}) are too small to print '
+            f'and will show in the outline/backing color instead')
 
     def compute_black():
         b = sil

@@ -46,7 +46,11 @@ class GenerateReq(BaseModel):
 
 
 OPAQUE_TRIGGER = 0.995       # treat as "no real transparency" above this
-AUTO_BG_UNIFORMITY = 0.7     # auto-remove only when the border is this uniform
+# auto-remove when the dominant color is the MAJORITY of the border. Artwork
+# touching the image edge (pandemonium badge) pollutes the border sample, so
+# demanding high uniformity just creates picker friction - a wrong auto-guess
+# is a one-click ADJUST, and edge-connected flood fill can't eat enclosed art.
+AUTO_BG_UNIFORMITY = 0.5
 BG_TOL_DEFAULT = 32
 
 

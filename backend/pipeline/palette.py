@@ -46,12 +46,42 @@ def detect_border_bg(arr):
     return [int(round(v)) for v in med], uniformity
 
 
+def _trim_border_lines(arr, color, tol, max_trim=4):
+    """Crop off near-uniform border rows/cols that are NOT the background.
+
+    Screenshotted/cropped logos often carry a 1-2 px frame line baked into
+    the image edge (pandemonium: a full-width rgb(14,14,14) bottom row).
+    Such a line survives background removal and prints as a thin blade glued
+    to the part. Background-colored border lines are left alone - the flood
+    fill removes them anyway."""
+    bg = np.array(color, np.int32)
+    for _ in range(max_trim):
+        trimmed = False
+        for side in range(4):
+            if arr.shape[0] < 8 or arr.shape[1] < 8:
+                return arr
+            line = {0: arr[0, :], 1: arr[-1, :],
+                    2: arr[:, 0], 3: arr[:, -1]}[side]
+            rgb = line[:, :3].astype(np.int32)
+            med = np.median(rgb, axis=0)
+            uniform = (((rgb - med) ** 2).sum(-1) <= tol * tol).mean() >= 0.85
+            is_bg = ((med - bg) ** 2).sum() <= tol * tol
+            if uniform and not is_bg:
+                arr = {0: arr[1:], 1: arr[:-1],
+                       2: arr[:, 1:], 3: arr[:, :-1]}[side]
+                trimmed = True
+        if not trimmed:
+            return arr
+    return arr
+
+
 def remove_background(arr, color, tol=32):
     """Turn the edge-connected background transparent.
 
     Flood-fill semantics: only pixels within tol of color that connect to the
     image border become transparent. Enclosed same-color areas (a white face
     inside a black badge) stay opaque and print as filament."""
+    arr = _trim_border_lines(arr, color, tol)
     rgb = arr[..., :3].astype(np.int32)
     near = (((rgb - np.array(color, np.int32)) ** 2).sum(-1)
             <= int(tol) * int(tol)) & (arr[..., 3] > 128)
@@ -137,21 +167,61 @@ def _luminance(rgb):
     return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
 
 
-TINY_SHARE = 0.02  # clusters below this are antialiasing fringe, not colors
+TINY_SHARE = 0.02   # clusters below this are antialiasing fringe, not colors
+BLEND_SHARE = 0.05  # blend-fold only applies below this share
+BLEND_DIST = 30.0   # max RGB distance from the segment between two colors
+
+
+def _dist(a, b):
+    return float(np.linalg.norm(np.array(a, float) - np.array(b, float)))
+
+
+def _on_segment(p, u, v):
+    """Is color p (approximately) a mix of colors u and v?"""
+    p, u, v = (np.array(x, float) for x in (p, u, v))
+    d = v - u
+    norm2 = float(d @ d)
+    if norm2 < 1e-9:
+        return False
+    t = float((p - u) @ d) / norm2
+    if not 0.15 < t < 0.85:
+        return False
+    return float(np.linalg.norm(p - (u + t * d))) <= BLEND_DIST
 
 
 def suggest_groups(clusters):
     """Auto-group clusters into Outline + up to 3 color groups.
 
-    Outline = the darkest cluster (plus any other near-black ones). Tiny
-    fringe clusters (antialiased edges) fold into their nearest substantial
-    neighbor instead of spending a filament slot. Remaining clusters merge by
-    color proximity until they fit the 3 color slots.
+    Outline = the darkest cluster (plus any other near-black ones).
+    Blend clusters - antialiasing creates fake colors that sit on the RGB
+    segment between two real colors (yellow text on black -> olive rims) -
+    fold into the nearer endpoint's slot. Tiny fringe clusters fold into
+    their nearest substantial neighbor. Whatever remains merges by color
+    proximity until it fits the 3 color slots.
     """
     darkest = min(clusters, key=lambda c: _luminance(c["rgb"]))
     outline_ids = {c["id"] for c in clusters
                    if c["id"] == darkest["id"] or _luminance(c["rgb"]) < 60}
     rest = [c for c in clusters if c["id"] not in outline_ids]
+
+    # blend folding (smallest first; resolved blends can't anchor later ones)
+    blend_owner = {}  # cluster id -> owning endpoint cluster
+    for c in sorted(rest, key=lambda c: c["share"]):
+        if c["share"] >= BLEND_SHARE:
+            continue
+        ends = [e for e in clusters
+                if e["id"] != c["id"] and e["id"] not in blend_owner
+                and e["share"] >= 2.5 * c["share"]]
+        for i in range(len(ends)):
+            for j in range(i + 1, len(ends)):
+                if _on_segment(c["rgb"], ends[i]["rgb"], ends[j]["rgb"]):
+                    blend_owner[c["id"]] = min(
+                        (ends[i], ends[j]),
+                        key=lambda e: _dist(e["rgb"], c["rgb"]))
+                    break
+            if c["id"] in blend_owner:
+                break
+    rest = [c for c in rest if c["id"] not in blend_owner]
 
     big = [c for c in rest if c["share"] >= TINY_SHARE] or rest
     tiny = [c for c in rest if c not in big]
@@ -160,12 +230,24 @@ def suggest_groups(clusters):
                 if c["id"] in outline_ids]
                + [(c, ("group", g)) for g in groups for c in g])
     for t in tiny:
-        _, (kind, g) = min(anchors, key=lambda a: np.linalg.norm(
-            np.array(a[0]["rgb"], float) - np.array(t["rgb"], float)))
+        _, (kind, g) = min(anchors, key=lambda a: _dist(a[0]["rgb"], t["rgb"]))
         if kind == "outline":
             outline_ids.add(t["id"])
         else:
             g.append(t)
+
+    # place blends with their owners (owner is never itself a blend)
+    by_id = {c["id"]: c for c in clusters}
+    for cid, owner in blend_owner.items():
+        if owner["id"] in outline_ids:
+            outline_ids.add(cid)
+        else:
+            g = next((g for g in groups if any(m["id"] == owner["id"]
+                                               for m in g)), None)
+            if g is not None:
+                g.append(by_id[cid])
+            else:
+                outline_ids.add(cid)
     while len(groups) > MAX_COLOR_GROUPS:
         best, bd = None, None
         for i in range(len(groups)):
