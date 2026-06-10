@@ -1,10 +1,11 @@
 """FastAPI server wrapping the PNG -> 3MF pipeline. See ../CONTRACT.md."""
+import re
 import time
 import uuid
 from pathlib import Path
 from typing import List, Literal
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -44,20 +45,81 @@ class GenerateReq(BaseModel):
     groups: List[Group] = Field(min_length=2, max_length=4)
 
 
-@app.post("/api/analyze")
-def analyze(file: UploadFile = File(...)):
-    _prune(_images)
-    data = file.file.read(MAX_UPLOAD + 1)
-    if len(data) > MAX_UPLOAD:
-        raise HTTPException(400, "File too large (20 MB max).")
+OPAQUE_TRIGGER = 0.995       # treat as "no real transparency" above this
+AUTO_BG_UNIFORMITY = 0.7     # auto-remove only when the border is this uniform
+BG_TOL_DEFAULT = 32
+
+
+def _safe_stem(filename):
+    stem = Path(filename or "").stem
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "-", stem).strip("-").lower()
+    return stem[:40] or "artwork"
+
+
+def _parse_hex(s):
+    s = s.lstrip("#")
+    if len(s) != 6:
+        raise HTTPException(400, "bg must be a 6-digit hex color.")
     try:
-        rgba, alpha = palette.load_rgba(data)
+        return [int(s[i:i + 2], 16) for i in (0, 2, 4)]
+    except ValueError:
+        raise HTTPException(400, "bg must be a 6-digit hex color.")
+
+
+@app.post("/api/analyze")
+def analyze(file: UploadFile = File(None), imageId: str = Form(None),
+            bg: str = Form(None), bg_tol: int = Form(BG_TOL_DEFAULT)):
+    _prune(_images)
+    if file is not None:
+        data = file.file.read(MAX_UPLOAD + 1)
+        if len(data) > MAX_UPLOAD:
+            raise HTTPException(400, "File too large (20 MB max).")
+        name = _safe_stem(file.filename)
+    elif imageId and imageId in _images and "raw" in _images[imageId]:
+        data = _images[imageId]["raw"]
+        name = _images[imageId].get("name", "artwork")
+    else:
+        raise HTTPException(400, "Upload a file (or re-analyze a previous "
+                                 "imageId before it expires).")
+    bg_tol = max(0, min(128, bg_tol))
+
+    try:
+        arr = palette.decode_rgba(data)
+        background = {"applied": False, "color": None,
+                      "tolerance": None, "auto": False}
+        if bg is not None:
+            color = _parse_hex(bg)
+            arr = palette.remove_background(arr, color, bg_tol)
+            background = {"applied": True, "color": color,
+                          "tolerance": bg_tol, "auto": False}
+        elif palette.opaque_share(arr) > OPAQUE_TRIGGER:
+            suggested, uniformity = palette.detect_border_bg(arr)
+            if uniformity >= AUTO_BG_UNIFORMITY:
+                arr = palette.remove_background(arr, suggested, BG_TOL_DEFAULT)
+                background = {"applied": True, "color": suggested,
+                              "tolerance": BG_TOL_DEFAULT, "auto": True}
+            if not background["applied"] or \
+                    palette.opaque_share(arr) > OPAQUE_TRIGGER:
+                # can't decide for the user - ask them to pick the background
+                image_id = str(uuid.uuid4())
+                _images[image_id] = {"ts": time.time(), "raw": data,
+                                     "name": name}
+                return {
+                    "imageId": image_id,
+                    "needsBackgroundPick": True,
+                    "thumbnail": palette.thumbnail_data_url(arr),
+                    "width_px": int(arr.shape[1]),
+                    "height_px": int(arr.shape[0]),
+                    "suggestedBg": suggested,
+                }
+        rgba, alpha = palette.crop_to_content(arr)
     except palette.PaletteError as e:
         raise HTTPException(400, str(e))
+
     clusters = palette.extract_clusters(rgba, alpha)
     image_id = str(uuid.uuid4())
-    _images[image_id] = {"ts": time.time(), "rgba": rgba, "alpha": alpha,
-                         "clusters": clusters}
+    _images[image_id] = {"ts": time.time(), "raw": data, "rgba": rgba,
+                         "alpha": alpha, "clusters": clusters, "name": name}
     return {
         "imageId": image_id,
         "width_px": int(alpha.shape[1]),
@@ -65,6 +127,7 @@ def analyze(file: UploadFile = File(...)):
         "thumbnail": palette.thumbnail_data_url(rgba),
         "clusters": clusters,
         "suggestedGroups": palette.suggest_groups(clusters),
+        "background": background,
     }
 
 
@@ -97,17 +160,12 @@ def generate(req: GenerateReq):
     displays = {g["name"]: g["display"] for g in groups}
     fid = metrics.fidelity(traced)
     job_id = str(uuid.uuid4())
-    _jobs[job_id] = {"ts": time.time(), "data": data, "product": req.product}
+    _jobs[job_id] = {"ts": time.time(), "data": data, "product": req.product,
+                     "name": img.get("name", "artwork")}
 
     islands = (1 if base_poly is not None
                else len(traced["sil"].geoms))
     warnings = traced["warnings"] + build_warnings
-    if islands > 1:
-        msg = (f"artwork silhouette is {islands} disconnected pieces - "
-               f"they will print as {islands} loose parts")
-        if req.product == "coaster":
-            msg += "; add a disc or square base to connect them"
-        warnings.append(msg)
 
     if base_poly is not None:
         bx0, by0, bx1, by1 = base_poly.bounds
@@ -135,6 +193,7 @@ def generate(req: GenerateReq):
         },
         "islands": islands,
         "warnings": warnings,
+        "notes": traced["notes"],
     }
 
 
@@ -143,11 +202,11 @@ def download(job_id: str):
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(404, "Download expired - please regenerate.")
+    fname = f'{job.get("name", "artwork")}-{job["product"]}.3mf'
     return Response(
         job["data"],
         media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-        headers={"Content-Disposition":
-                 f'attachment; filename="{job["product"]}.3mf"'})
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
 # serve the built frontend if present (single-service deploy on Render)

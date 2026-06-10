@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
-import type { BaseShape, GenerateResponse, Metrics, Product } from '../api';
+import type { BaseShape, ColorGroup, GenerateResponse, Metrics, Product } from '../api';
 import { downloadUrl } from '../api';
-import { inkOn, rgbCss } from '../color';
+import { isLightBacking, rgbCss } from '../color';
 
 // three.js lands in its own chunk, fetched only when the 3D tab first opens.
 const Preview3D = lazy(() => import('./Preview3D'));
@@ -12,7 +12,13 @@ interface Props {
   product: Product;
   /** Base shape the result was built with ("none" for bookmarks). */
   builtBase: BaseShape;
-  /** Coaster fix-it: set base to disc + jump to the base toggle. */
+  /**
+   * The groups array of the request that produced this result — parts are
+   * matched against it BY NAME to derive true slot numbers (empty groups are
+   * omitted from `parts`, so slot numbers may skip, e.g. 1, 2, 4).
+   */
+  builtGroups: ColorGroup[];
+  /** Coaster fix-it: set base to disc and immediately re-generate. */
   onAddBase: () => void;
 }
 
@@ -39,7 +45,7 @@ function MetricRow({
         <span className="metric-label">{label}</span>
         <span className="metric-value">{value}</span>
         <span className="metric-badge">
-          {verdict === 'pass' ? 'PASS' : verdict === 'warn' ? 'CHECK' : verdict === 'fail' ? 'FAIL' : 'INFO'}
+          {verdict === 'pass' ? 'PASS' : verdict === 'warn' ? 'HEADS-UP' : verdict === 'fail' ? 'FAIL' : 'INFO'}
         </span>
       </div>
       <p className="metric-explain">{explain}</p>
@@ -180,15 +186,29 @@ function IslandsWarning({
       </div>
       {product === 'coaster' && (
         <button type="button" className="island-warn-fix" onClick={onAddBase}>
-          ⊙ ADD A DISC BASE
+          ⊙ ADD A DISC BASE &amp; REBUILD
         </button>
       )}
     </div>
   );
 }
 
-export default function ResultPanel({ result, stale, product, builtBase, onAddBase }: Props) {
+export default function ResultPanel({ result, stale, product, builtBase, builtGroups, onAddBase }: Props) {
   const { parts, metrics, warnings, jobId, islands } = result;
+  const notes = result.notes ?? [];
+
+  // Parts may omit empty groups — derive each part's TRUE slot number by
+  // matching its name against the request's groups (slot = group index + 1).
+  // Numbers can skip (e.g. 1, 2, 4 when slot 3's group ended up empty).
+  const slotNumber = (partName: string, fallbackIndex: number): number => {
+    const gi = builtGroups.findIndex((g) => g.name === partName);
+    return gi >= 0 ? gi + 1 : fallbackIndex + 1;
+  };
+
+  const outlineName = builtGroups[0]?.name ?? 'Outline';
+  const outlinePart = parts.find((p) => p.name === outlineName) ?? parts[0];
+  const lightBacking = outlinePart !== undefined && isLightBacking(outlinePart.display);
+
   return (
     <div className={`result${stale ? ' is-stale' : ''}`}>
       {stale && (
@@ -211,19 +231,34 @@ export default function ResultPanel({ result, stale, product, builtBase, onAddBa
         </div>
       )}
 
+      {notes.length > 0 && (
+        <div className="note-chips">
+          {notes.map((n) => (
+            <span key={n} className="note-chip">
+              {n}
+            </span>
+          ))}
+        </div>
+      )}
+
       <div className="result-grid">
         <div className="parts-panel">
           <h3 className="panel-title">FILAMENT MAP</h3>
           <p className="parts-copy">
-            In Bambu Studio, assign filaments <strong>in this order</strong>: slot 1 = Outline
-            (black backing), then each color slot as listed. The 3MF parts arrive in exactly this
-            order.
+            In Bambu Studio, assign filaments <strong>by these slot numbers</strong>: slot 1 ={' '}
+            {outlineName} — it also prints the backing — then each color slot as listed. The 3MF
+            parts arrive in this same order (an empty slot&apos;s number is skipped).
           </p>
+          {lightBacking && (
+            <p className="slot-note">
+              slot 1 also prints the backing — the whole back will be this color.
+            </p>
+          )}
           <ol className="parts-list">
             {parts.map((p, i) => (
               <li key={p.name} className="part-row">
-                <span className="part-slot">{i + 1}</span>
-                <span className="part-swatch" style={{ background: rgbCss(p.display), color: inkOn(p.display) }} />
+                <span className="part-slot">{slotNumber(p.name, i)}</span>
+                <span className="part-swatch" style={{ background: rgbCss(p.display) }} />
                 <span className="part-name">{p.name}</span>
                 <span className="part-meta">
                   {fmt(p.area_mm2, 0)} mm² · {p.shells} shell{p.shells === 1 ? '' : 's'}

@@ -168,7 +168,8 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
         dropped = len(regions[name].geoms) - len(keep)
         if dropped:
             warnings.append(
-                f'dropped {dropped} sub-printable {name} fragment(s)')
+                f'{dropped} tiny {name} detail(s) are too small to print '
+                f'and will show in the outline/backing color instead')
         regions[name] = MultiPolygon(keep)
 
     def compute_black():
@@ -181,6 +182,7 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
     # the filters) show up as black-over-color clusters; restore any visible
     # (>1 mm2) printable one
     black = compute_black()
+    recovered = {}  # group name -> [area_mm2, ...]
     lost = raster_mp(black, W, H) & (label > 0)
     ncc, cc, stats, _ = cv2.connectedComponentsWithStats(lost.astype(np.uint8), 8)
     n_classes = len(groups)
@@ -216,16 +218,21 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
         attached = pocket.intersects(regions[name].buffer(0.5))
         if not attached and pocket.buffer(-half_line_px).is_empty:
             continue
-        warnings.append(f'recovered {pocket.area * MM * MM:.1f} mm2 {name} pocket'
-                        + (' (attached)' if attached else ''))
+        recovered.setdefault(name, []).append(pocket.area * MM * MM)
         regions[name] = _as_mp(regions[name].union(pocket).buffer(0))
 
     regions['Outline'] = compute_black()
 
-    # 3MF part order: Outline first, then colors by descending area (this is
-    # the order Bambu maps filament slots to parts)
-    order = ['Outline'] + sorted(color_names,
-                                 key=lambda n: -regions[n].area)
-    order = [n for n in order if not regions[n].is_empty]
-    return {'regions': regions, 'order': order, 'sil': sil,
-            'MM': MM, 'W': W, 'H': H, 'label': label, 'warnings': warnings}
+    # non-actionable info, aggregated per group (these are good news)
+    notes = [f'rescued {len(a)} small {name} detail(s) '
+             f'({sum(a):.1f} mm² total) the tracer initially missed'
+             for name, a in recovered.items()]
+
+    # 3MF part order: Outline first, then the color groups in REQUEST order -
+    # this is the user's filament-slot order, and Bambu maps filaments to
+    # parts by part order, so the two must never disagree
+    order = ['Outline'] + [n for n in color_names
+                           if not regions[n].is_empty]
+    return {'regions': regions, 'order': order, 'sil': sil, 'MM': MM,
+            'W': W, 'H': H, 'label': label, 'warnings': warnings,
+            'notes': notes}

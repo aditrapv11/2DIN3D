@@ -52,7 +52,7 @@ export default function SizeSlider({ lengthMm, min, max, widthPx, heightPx, base
       <div className="size-foot">
         <span className="size-bound">{min} mm</span>
         <span className="size-dims">
-          ≙ {w.toFixed(1)} × {h.toFixed(1)} mm{hasBase ? ' base' : ''}
+          = {w.toFixed(1)} × {h.toFixed(1)} mm{hasBase ? ' base' : ''}
         </span>
         <span className="size-bound">{max} mm</span>
       </div>

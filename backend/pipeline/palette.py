@@ -15,29 +15,78 @@ class PaletteError(ValueError):
     pass
 
 
-def load_rgba(png_bytes):
-    """Decode, validate transparency, crop to alpha bbox. Returns (rgba, alpha)."""
+def decode_rgba(png_bytes):
+    """Decode a PNG to an RGBA array. No transparency requirements here -
+    background removal may still create the alpha channel."""
     try:
         img = Image.open(io.BytesIO(png_bytes))
     except Exception:
         raise PaletteError("Could not read the file as an image.")
     if img.format != "PNG":
         raise PaletteError("Please upload a PNG file.")
-    if img.mode not in ("RGBA", "LA", "P") and "transparency" not in img.info:
+    return np.array(img.convert("RGBA"))
+
+
+def opaque_share(arr):
+    return float((arr[..., 3] > 128).mean())
+
+
+def detect_border_bg(arr):
+    """Most plausible background color from the image border.
+
+    Returns ([r, g, b], uniformity) where uniformity is the fraction of
+    border pixels within the default tolerance of the median border color."""
+    border = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]])
+    border = border[border[:, 3] > 128][:, :3].astype(np.float64)
+    if len(border) == 0:
+        return [255, 255, 255], 0.0
+    med = np.median(border, axis=0)
+    d2 = ((border - med) ** 2).sum(-1)
+    uniformity = float((d2 <= 32.0 ** 2).mean())
+    return [int(round(v)) for v in med], uniformity
+
+
+def remove_background(arr, color, tol=32):
+    """Turn the edge-connected background transparent.
+
+    Flood-fill semantics: only pixels within tol of color that connect to the
+    image border become transparent. Enclosed same-color areas (a white face
+    inside a black badge) stay opaque and print as filament."""
+    rgb = arr[..., :3].astype(np.int32)
+    near = (((rgb - np.array(color, np.int32)) ** 2).sum(-1)
+            <= int(tol) * int(tol)) & (arr[..., 3] > 128)
+    n, cc = cv2.connectedComponents(near.astype(np.uint8), 8)
+    edge_labels = np.unique(np.concatenate(
+        [cc[0, :], cc[-1, :], cc[:, 0], cc[:, -1]]))
+    edge_labels = edge_labels[edge_labels != 0]
+    if len(edge_labels) == 0:
         raise PaletteError(
-            "This PNG has no transparency. The silhouette comes from the alpha "
-            "channel - export with a transparent background.")
-    a = np.array(img.convert("RGBA"))
-    alpha = a[..., 3] > 128
+            "That color doesn't appear at the image edges - pick the color "
+            "of the background itself (or raise the tolerance).")
+    out = arr.copy()
+    out[np.isin(cc, edge_labels), 3] = 0
+    return out
+
+
+def crop_to_content(arr):
+    """Validate transparency and crop to the alpha bbox. Returns (rgba, alpha)."""
+    alpha = arr[..., 3] > 128
     if not alpha.any():
-        raise PaletteError("The image is fully transparent - nothing to trace.")
+        raise PaletteError(
+            "No opaque pixels left to trace - if a background was just "
+            "removed, lower the tolerance or pick a different color.")
     if alpha.all():
         raise PaletteError(
             "Every pixel is opaque. The background must be transparent so the "
             "silhouette can be traced from the alpha channel.")
     ys, xs = np.where(alpha)
     x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
-    return a[y0:y1 + 1, x0:x1 + 1], alpha[y0:y1 + 1, x0:x1 + 1]
+    return arr[y0:y1 + 1, x0:x1 + 1], alpha[y0:y1 + 1, x0:x1 + 1]
+
+
+def load_rgba(png_bytes):
+    """Decode + crop in one step (no background handling) - test convenience."""
+    return crop_to_content(decode_rgba(png_bytes))
 
 
 def extract_clusters(rgba, alpha, rng_seed=7):
@@ -88,19 +137,35 @@ def _luminance(rgb):
     return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
 
 
+TINY_SHARE = 0.02  # clusters below this are antialiasing fringe, not colors
+
+
 def suggest_groups(clusters):
     """Auto-group clusters into Outline + up to 3 color groups.
 
-    Outline = the darkest cluster (plus any other near-black ones). Remaining
-    clusters merge by color proximity until they fit the 3 color slots.
+    Outline = the darkest cluster (plus any other near-black ones). Tiny
+    fringe clusters (antialiased edges) fold into their nearest substantial
+    neighbor instead of spending a filament slot. Remaining clusters merge by
+    color proximity until they fit the 3 color slots.
     """
     darkest = min(clusters, key=lambda c: _luminance(c["rgb"]))
     outline_ids = {c["id"] for c in clusters
                    if c["id"] == darkest["id"] or _luminance(c["rgb"]) < 60}
     rest = [c for c in clusters if c["id"] not in outline_ids]
 
-    # each remaining cluster starts as its own group; merge nearest pairs
-    groups = [[c] for c in rest]
+    big = [c for c in rest if c["share"] >= TINY_SHARE] or rest
+    tiny = [c for c in rest if c not in big]
+    groups = [[c] for c in big]
+    anchors = ([(c, ("outline", None)) for c in clusters
+                if c["id"] in outline_ids]
+               + [(c, ("group", g)) for g in groups for c in g])
+    for t in tiny:
+        _, (kind, g) = min(anchors, key=lambda a: np.linalg.norm(
+            np.array(a[0]["rgb"], float) - np.array(t["rgb"], float)))
+        if kind == "outline":
+            outline_ids.add(t["id"])
+        else:
+            g.append(t)
     while len(groups) > MAX_COLOR_GROUPS:
         best, bd = None, None
         for i in range(len(groups)):

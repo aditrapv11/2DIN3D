@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import type {
   AnalyzeResponse,
   BaseShape,
@@ -8,10 +8,12 @@ import type {
   Product,
   Rgb,
 } from './api';
-import { analyzePng, generateModel } from './api';
+import { analyzePng, generateModel, needsBackgroundPick } from './api';
 import { dominantDisplay } from './color';
+import BackgroundPicker from './components/BackgroundPicker';
 import BaseShapePicker from './components/BaseShapePicker';
 import BuildProgress from './components/BuildProgress';
+import ConfirmButton from './components/ConfirmButton';
 import GroupMapper, { type GroupSlot } from './components/GroupMapper';
 import ProductPicker from './components/ProductPicker';
 import ResultPanel from './components/ResultPanel';
@@ -23,7 +25,7 @@ import UploadZone from './components/UploadZone';
 // ---------------------------------------------------------------------------
 
 const PRODUCT_SPECS: Record<Product, { min: number; max: number; def: number }> = {
-  bookmark: { min: 80, max: 250, def: 240 },
+  bookmark: { min: 80, max: 250, def: 150 },
   coaster: { min: 60, max: 150, def: 95 },
 };
 
@@ -31,15 +33,31 @@ const OUTLINE_FALLBACK: Rgb = [10, 10, 10];
 const SLOT_NAMES = ['Outline', 'Color 1', 'Color 2', 'Color 3'] as const;
 
 // ---------------------------------------------------------------------------
-// State machine: idle → analyzing → configuring → generating → result
+// State machine: idle → analyzing → (pickingBackground ⇄) configuring →
+//                generating → result
 // ---------------------------------------------------------------------------
 
-type Phase = 'idle' | 'analyzing' | 'configuring' | 'generating' | 'result';
+type Phase = 'idle' | 'analyzing' | 'pickingBackground' | 'configuring' | 'generating' | 'result';
+
+/** What the background picker panel was opened with. */
+interface PickContext {
+  imageId: string;
+  initialBg: Rgb;
+  initialTol: number;
+  /**
+   * true when opened via ADJUST from an existing analysis — cancel returns
+   * to configuring untouched. false = mandatory pick (no analysis yet).
+   */
+  fromConfiguring: boolean;
+}
 
 interface State {
   phase: Phase;
   fileName: string | null;
+  /** The original uploaded File — kept for full-res pixel-picking on canvas. */
+  file: File | null;
   analyze: AnalyzeResponse | null;
+  pick: PickContext | null;
   uploadError: string | null;
   generateError: string | null;
   // configuration
@@ -55,8 +73,11 @@ interface State {
 }
 
 type Action =
-  | { type: 'ANALYZE_START'; fileName: string }
+  | { type: 'ANALYZE_START'; fileName: string; file: File }
   | { type: 'ANALYZE_OK'; data: AnalyzeResponse }
+  | { type: 'ANALYZE_NEEDS_PICK'; imageId: string; suggestedBg: Rgb }
+  | { type: 'OPEN_ADJUST' }
+  | { type: 'CANCEL_PICK' }
   | { type: 'ANALYZE_FAIL'; message: string }
   | { type: 'MOVE_CLUSTER'; clusterId: number; slotIndex: number }
   | { type: 'SET_PRODUCT'; product: Product }
@@ -70,7 +91,9 @@ type Action =
 const initialState: State = {
   phase: 'idle',
   fileName: null,
+  file: null,
   analyze: null,
+  pick: null,
   uploadError: null,
   generateError: null,
   slots: SLOT_NAMES.map((name) => ({ name, clusterIds: [] })),
@@ -101,12 +124,15 @@ function slotsFromAnalyze(a: AnalyzeResponse): GroupSlot[] {
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'ANALYZE_START':
-      return { ...initialState, phase: 'analyzing', fileName: action.fileName };
+      return { ...initialState, phase: 'analyzing', fileName: action.fileName, file: action.file };
+    // Any successful (re-)analysis is a NEW analysis: new imageId/clusters —
+    // slots, product config and any previous build all reset here.
     case 'ANALYZE_OK':
       return {
         ...state,
         phase: 'configuring',
         analyze: action.data,
+        pick: null,
         uploadError: null,
         slots: slotsFromAnalyze(action.data),
         product: 'bookmark',
@@ -115,6 +141,43 @@ function reducer(state: State, action: Action): State {
         result: null,
         builtWith: null,
       };
+    case 'ANALYZE_NEEDS_PICK':
+      // Opaque PNG with no auto-removable border: the user must pick the
+      // background color before any clusters exist.
+      return {
+        ...state,
+        phase: 'pickingBackground',
+        analyze: null,
+        uploadError: null,
+        pick: {
+          imageId: action.imageId,
+          initialBg: action.suggestedBg,
+          initialTol: 32,
+          fromConfiguring: false,
+        },
+        slots: SLOT_NAMES.map((name) => ({ name, clusterIds: [] })),
+        result: null,
+        builtWith: null,
+      };
+    case 'OPEN_ADJUST': {
+      const bg = state.analyze?.background;
+      if (!state.analyze || state.file === null || bg === undefined || !bg.applied) return state;
+      return {
+        ...state,
+        phase: 'pickingBackground',
+        pick: {
+          imageId: state.analyze.imageId,
+          initialBg: bg.color ?? [255, 255, 255],
+          initialTol: bg.tolerance ?? 32,
+          fromConfiguring: true,
+        },
+      };
+    }
+    case 'CANCEL_PICK':
+      // Only adjust-mode picks can cancel back; the existing analysis is untouched.
+      return state.pick?.fromConfiguring && state.analyze
+        ? { ...state, phase: 'configuring', pick: null }
+        : { ...initialState };
     case 'ANALYZE_FAIL':
       return { ...initialState, uploadError: action.message };
     case 'MOVE_CLUSTER': {
@@ -152,9 +215,11 @@ function reducer(state: State, action: Action): State {
 
 // ---------------------------------------------------------------------------
 
+// Send ALL slots, including empty ones (the backend drops empty groups):
+// the request's group index IS the filament slot number, and ResultPanel
+// derives each part's true slot from it, skipping gaps (1, 2, 4).
 function buildGroups(slots: GroupSlot[], analyze: AnalyzeResponse): ColorGroup[] {
   return slots
-    .filter((s, i) => i === 0 || s.clusterIds.length > 0)
     .map((s, i) => ({
       name: s.name,
       clusterIds: [...s.clusterIds],
@@ -169,16 +234,20 @@ export default function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const { phase, analyze } = state;
   const spec = PRODUCT_SPECS[state.product];
-  const baseBlockRef = useRef<HTMLDivElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
 
   // Effective base: coaster-only — bookmarks always send "none" (contract 400s otherwise).
   const effectiveBase: BaseShape = state.product === 'coaster' ? state.base : 'none';
 
   const handleFile = useCallback(async (file: File) => {
-    dispatch({ type: 'ANALYZE_START', fileName: file.name });
+    dispatch({ type: 'ANALYZE_START', fileName: file.name, file });
     try {
       const data = await analyzePng(file);
-      dispatch({ type: 'ANALYZE_OK', data });
+      if (needsBackgroundPick(data)) {
+        dispatch({ type: 'ANALYZE_NEEDS_PICK', imageId: data.imageId, suggestedBg: data.suggestedBg });
+      } else {
+        dispatch({ type: 'ANALYZE_OK', data });
+      }
     } catch (err) {
       dispatch({
         type: 'ANALYZE_FAIL',
@@ -186,6 +255,25 @@ export default function App() {
       });
     }
   }, []);
+
+  /**
+   * Re-analyze a previous upload with an explicit background cut (no file
+   * re-upload). Rejections (400 detail) propagate to the picker panel.
+   */
+  const handleApplyBackground = useCallback(
+    async (bgHex: string, tol: number) => {
+      const pick = state.pick;
+      if (!pick) return;
+      const data = await analyzePng({ imageId: pick.imageId, bg: bgHex, bgTol: tol });
+      if (needsBackgroundPick(data)) {
+        // Contract-wise this shouldn't happen with an explicit bg; stay in the panel.
+        dispatch({ type: 'ANALYZE_NEEDS_PICK', imageId: data.imageId, suggestedBg: data.suggestedBg });
+      } else {
+        dispatch({ type: 'ANALYZE_OK', data });
+      }
+    },
+    [state.pick],
+  );
 
   const request: GenerateRequest | null = useMemo(() => {
     if (!analyze) return null;
@@ -198,12 +286,12 @@ export default function App() {
     };
   }, [analyze, state.product, state.lengthMm, effectiveBase, state.slots]);
 
-  const handleGenerate = useCallback(async () => {
-    if (!request) return;
-    const fingerprint = JSON.stringify(request);
+  /** Run a generate request (the CTA path and the islands fix-it share this). */
+  const runGenerate = useCallback(async (req: GenerateRequest) => {
+    const fingerprint = JSON.stringify(req);
     dispatch({ type: 'GENERATE_START' });
     try {
-      const data = await generateModel(request);
+      const data = await generateModel(req);
       dispatch({ type: 'GENERATE_OK', data, builtWith: fingerprint });
     } catch (err) {
       dispatch({
@@ -211,23 +299,40 @@ export default function App() {
         message: err instanceof Error ? err.message : 'Generation failed — please try again.',
       });
     }
-  }, [request]);
+  }, []);
 
-  /** One-click fix from the islands warning: disc base + jump to the toggle. */
+  const handleGenerate = useCallback(() => {
+    if (request) void runGenerate(request);
+  }, [request, runGenerate]);
+
+  /**
+   * One-click fix from the islands warning: set base = disc AND immediately
+   * re-generate (same path as pressing the plate). The progress state replaces
+   * the stale result while the rebuild runs.
+   */
   const handleAddBase = useCallback(() => {
+    if (!analyze) return;
     // The warning's action only exists for coaster builds; if the product
-    // picker drifted to bookmark since, bring it back so the toggle is visible.
+    // picker drifted to bookmark since, bring it back in sync.
+    const lengthMm = state.product === 'coaster' ? state.lengthMm : PRODUCT_SPECS.coaster.def;
     if (state.product !== 'coaster') dispatch({ type: 'SET_PRODUCT', product: 'coaster' });
     dispatch({ type: 'SET_BASE', base: 'disc' });
-    requestAnimationFrame(() => {
-      const block = baseBlockRef.current;
-      if (!block) return;
-      block.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      block.querySelector<HTMLButtonElement>('button[data-base="disc"]')?.focus({ preventScroll: true });
+    // Dispatches land asynchronously — build the fixed request directly so the
+    // regeneration uses base=disc right now.
+    void runGenerate({
+      imageId: analyze.imageId,
+      product: 'coaster',
+      length_mm: lengthMm,
+      base: 'disc',
+      groups: buildGroups(state.slots, analyze),
     });
-  }, [state.product]);
+  }, [analyze, state.product, state.lengthMm, state.slots, runGenerate]);
 
-  const groupCount = request ? request.groups.length : 0;
+  // count only slots that will actually print (empty groups are sent for
+  // slot numbering but dropped by the backend)
+  const groupCount = request
+    ? request.groups.filter((g) => g.clusterIds.length > 0).length
+    : 0;
   const stale =
     state.result !== null && state.builtWith !== null && request !== null
       ? JSON.stringify(request) !== state.builtWith
@@ -240,28 +345,35 @@ export default function App() {
       ? { w: state.lengthMm, h: state.lengthMm }
       : scaledDims(state.lengthMm, analyze.width_px, analyze.height_px)
     : null;
-  /** Base shape the current result was built with (from the request snapshot). */
-  const builtBase: BaseShape = state.builtWith
-    ? ((JSON.parse(state.builtWith) as GenerateRequest).base ?? 'none')
-    : 'none';
+  /** The request snapshot the current result was built with. */
+  const builtRequest: GenerateRequest | null = useMemo(
+    () => (state.builtWith !== null ? (JSON.parse(state.builtWith) as GenerateRequest) : null),
+    [state.builtWith],
+  );
+  const builtBase: BaseShape = builtRequest?.base ?? 'none';
+
+  // When a generation completes, bring the fresh result panel into view.
+  const resultJobId = state.result?.jobId;
+  useEffect(() => {
+    if (resultJobId === undefined) return;
+    resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [resultJobId]);
 
   return (
     <div className="shell">
-      <div className="hazard-strip" aria-hidden="true" />
       <header className="masthead">
         <div className="masthead-row">
           <h1 className="wordmark">
             PLATE<span>PRESS</span>
           </h1>
           <div className="machine-tag">
-            <span>BBL · P1S</span>
-            <span>AMS × 4</span>
+            <span>for Bambu P1S printers</span>
+            <span>4 filament slots</span>
             <span>PNG → 3MF</span>
           </div>
         </div>
         <p className="tagline">
-          Press a transparent PNG into a multi-color print — bookmarks &amp; coasters, inlaid in
-          filament.
+          Press a PNG into a multi-color print — bookmarks &amp; coasters, inlaid in filament.
         </p>
       </header>
 
@@ -273,18 +385,34 @@ export default function App() {
             <h2 className="step-title">LOAD ARTWORK</h2>
             <span className="step-rule" aria-hidden="true" />
           </div>
-          <UploadZone
-            busy={phase === 'analyzing'}
-            error={state.uploadError}
-            loadedName={analyze ? state.fileName : null}
-            thumbnail={analyze ? analyze.thumbnail : null}
-            onFile={(f) => void handleFile(f)}
-            onReset={() => dispatch({ type: 'RESET' })}
-          />
+          {phase === 'pickingBackground' && state.file !== null && state.pick !== null ? (
+            <BackgroundPicker
+              file={state.file}
+              fileName={state.fileName ?? 'artwork.png'}
+              initialBg={state.pick.initialBg}
+              initialTol={state.pick.initialTol}
+              mode={state.pick.fromConfiguring ? 'adjust' : 'pick'}
+              onApply={handleApplyBackground}
+              onCancel={() => dispatch({ type: 'CANCEL_PICK' })}
+              onReplace={() => dispatch({ type: 'RESET' })}
+            />
+          ) : (
+            <UploadZone
+              busy={phase === 'analyzing'}
+              error={state.uploadError}
+              loadedName={analyze ? state.fileName : null}
+              thumbnail={analyze ? analyze.thumbnail : null}
+              background={analyze ? analyze.background : null}
+              hasResult={state.result !== null}
+              onFile={(f) => void handleFile(f)}
+              onReset={() => dispatch({ type: 'RESET' })}
+              onAdjustBackground={() => dispatch({ type: 'OPEN_ADJUST' })}
+            />
+          )}
         </section>
 
         {/* ── 02 MAP FILAMENTS ─────────────────────────────────────── */}
-        {analyze && (
+        {analyze && phase !== 'pickingBackground' && (
           <section className="step reveal">
             <div className="step-head">
               <span className="step-no">02</span>
@@ -322,7 +450,6 @@ export default function App() {
                   <span className="micro-label">BASE</span>
                 </div>
                 <BaseShapePicker
-                  ref={baseBlockRef}
                   value={state.base}
                   disabled={busy}
                   onChange={(b) => dispatch({ type: 'SET_BASE', base: b })}
@@ -344,7 +471,7 @@ export default function App() {
         )}
 
         {/* ── 03 BUILD ─────────────────────────────────────────────── */}
-        {analyze && (
+        {analyze && phase !== 'pickingBackground' && (
           <section className="step reveal">
             <div className="step-head">
               <span className="step-no">03</span>
@@ -356,7 +483,7 @@ export default function App() {
               <BuildProgress />
             ) : (
               <div className="build-cta">
-                <button type="button" className="btn-press" onClick={() => void handleGenerate()} disabled={!request}>
+                <button type="button" className="btn-press" onClick={handleGenerate} disabled={!request}>
                   {state.result ? '⟴ RE-PRESS THE PLATE' : '⟴ PRESS THE PLATE'}
                 </button>
                 <span className="build-cta-meta">
@@ -376,31 +503,33 @@ export default function App() {
               <div className="inline-error" role="alert">
                 <span className="inline-error-tag">BUILD FAILED</span>
                 <span>{state.generateError}</span>
-                <button type="button" className="btn-ghost" onClick={() => void handleGenerate()}>
+                <button type="button" className="btn-ghost" onClick={handleGenerate}>
                   ↻ retry build
                 </button>
               </div>
             )}
 
             {state.result && phase === 'result' && (
-              <ResultPanel
-                result={state.result}
-                stale={stale}
-                product={
-                  state.builtWith
-                    ? (JSON.parse(state.builtWith) as GenerateRequest).product
-                    : state.product
-                }
-                builtBase={builtBase}
-                onAddBase={handleAddBase}
-              />
+              <div ref={resultRef}>
+                <ResultPanel
+                  result={state.result}
+                  stale={stale}
+                  product={builtRequest?.product ?? state.product}
+                  builtBase={builtBase}
+                  builtGroups={builtRequest?.groups ?? []}
+                  onAddBase={handleAddBase}
+                />
+              </div>
             )}
 
             {state.result && phase === 'result' && (
               <div className="restart-row">
-                <button type="button" className="btn-ghost" onClick={() => dispatch({ type: 'RESET' })}>
-                  ⟲ start over with new artwork
-                </button>
+                <ConfirmButton
+                  label="⟲ start over with new artwork"
+                  confirmLabel="discard current result? ⟲ confirm"
+                  requireConfirm={true}
+                  onAction={() => dispatch({ type: 'RESET' })}
+                />
               </div>
             )}
           </section>

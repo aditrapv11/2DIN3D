@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Cluster, Rgb } from '../api';
-import { dominantDisplay, inkOn, pct, rgbCss } from '../color';
+import { dominantDisplay, isLightBacking, pct, rgbCss } from '../color';
 
 export interface GroupSlot {
   name: string;
@@ -33,6 +33,22 @@ export default function GroupMapper({ clusters, slots, disabled, onMove }: Props
     setSelected(null);
   };
 
+  // Drag-and-drop is a secondary path (click-then-click is primary) and kept
+  // deliberately simple: dragstart only sets the payload (NO state updates —
+  // re-rendering the dragged node mid-dragstart can abort the drag), dragover
+  // only calls preventDefault to allow the drop, dragend always clears any
+  // click-selection as a safety net.
+  const handleDragStart = (clusterId: number, e: React.DragEvent) => {
+    e.dataTransfer.setData('text/cluster-id', String(clusterId));
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (disabled) return;
+    e.preventDefault(); // required to allow dropping — no state changes here
+    e.dataTransfer.dropEffect = 'move';
+  };
+
   const handleDrop = (slotIndex: number, e: React.DragEvent) => {
     e.preventDefault();
     if (disabled) return;
@@ -61,13 +77,10 @@ export default function GroupMapper({ clusters, slots, disabled, onMove }: Props
                 key={c.id}
                 type="button"
                 className={`swatch${selected === c.id ? ' is-selected' : ''}`}
-                style={{ background: rgbCss(c.rgb), color: inkOn(c.rgb) }}
+                style={{ background: rgbCss(c.rgb) }}
                 disabled={disabled}
                 draggable={!disabled}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('text/cluster-id', String(c.id));
-                  setSelected(c.id);
-                }}
+                onDragStart={(e) => handleDragStart(c.id, e)}
                 onDragEnd={() => setSelected(null)}
                 onClick={() => handleClusterClick(c.id)}
                 title={`cluster ${c.id} · ${pct(c.share)} of artwork · in ${home >= 0 ? (slots[home]?.name ?? '?') : 'no slot'}`}
@@ -94,7 +107,7 @@ export default function GroupMapper({ clusters, slots, disabled, onMove }: Props
               className={`slot${isOutline ? ' slot-outline' : ''}${empty ? ' is-empty' : ''}`}
               disabled={disabled}
               onClick={() => handleSlotClick(i)}
-              onDragOver={(e) => e.preventDefault()}
+              onDragOver={handleDragOver}
               onDrop={(e) => handleDrop(i, e)}
               aria-label={`Filament slot ${i + 1}: ${slot.name}`}
             >
@@ -105,8 +118,13 @@ export default function GroupMapper({ clusters, slots, disabled, onMove }: Props
                 <span className="slot-share">{empty ? (isOutline ? '' : 'empty') : pct(share)}</span>
               </span>
               <span className="slot-sub">
-                {isOutline ? 'black outline + backing · always first' : empty ? 'unused — fewer filaments is fine' : `${members.length} cluster${members.length > 1 ? 's' : ''}`}
+                {isOutline ? 'outline + backing · always slot 1' : empty ? 'unused — fewer filaments is fine' : `${members.length} cluster${members.length > 1 ? 's' : ''}`}
               </span>
+              {isOutline && !empty && isLightBacking(display) && (
+                <span className="slot-note">
+                  slot 1 also prints the backing — the whole back will be this color.
+                </span>
+              )}
               <span className="slot-chips">
                 {members.map((c) => (
                   <span

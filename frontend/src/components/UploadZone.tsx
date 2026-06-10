@@ -1,4 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
+import type { BackgroundInfo } from '../api';
+import { rgbCss } from '../color';
+import ConfirmButton from './ConfirmButton';
 
 interface Props {
   busy: boolean;
@@ -6,11 +9,27 @@ interface Props {
   /** Set once an image has been analyzed — collapses the zone to a compact bar. */
   loadedName: string | null;
   thumbnail: string | null;
+  /** Background-removal report from the analysis (notice + ADJUST affordance). */
+  background: BackgroundInfo | null;
+  /** True when a generated result exists — replacing then needs an inline confirm. */
+  hasResult: boolean;
   onFile: (file: File) => void;
   onReset: () => void;
+  /** Open the background picker pre-filled with the applied color/tolerance. */
+  onAdjustBackground: () => void;
 }
 
-export default function UploadZone({ busy, error, loadedName, thumbnail, onFile, onReset }: Props) {
+export default function UploadZone({
+  busy,
+  error,
+  loadedName,
+  thumbnail,
+  background,
+  hasResult,
+  onFile,
+  onReset,
+  onAdjustBackground,
+}: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
 
@@ -33,10 +52,29 @@ export default function UploadZone({ busy, error, loadedName, thumbnail, onFile,
         <div className="upload-loaded-meta">
           <span className="upload-loaded-name">{loadedName}</span>
           <span className="upload-loaded-sub">artwork loaded &amp; analyzed</span>
+          {background !== null && background.applied && (
+            <span className="bg-notice">
+              <span
+                className="bg-notice-swatch"
+                style={{ background: rgbCss(background.color ?? [255, 255, 255]) }}
+                aria-hidden="true"
+              />
+              <span className="bg-notice-text">
+                background removed{background.auto ? ' automatically' : ''} · tol{' '}
+                {background.tolerance ?? 32}
+              </span>
+              <button type="button" className="bg-notice-adjust" onClick={onAdjustBackground}>
+                ADJUST
+              </button>
+            </span>
+          )}
         </div>
-        <button type="button" className="btn-ghost" onClick={onReset}>
-          ⟲ replace artwork
-        </button>
+        <ConfirmButton
+          label="⟲ replace artwork"
+          confirmLabel="discard current result? ⟲ confirm"
+          requireConfirm={hasResult}
+          onAction={onReset}
+        />
       </div>
     );
   }
@@ -47,7 +85,7 @@ export default function UploadZone({ busy, error, loadedName, thumbnail, onFile,
         className={`dropzone${dragOver ? ' is-over' : ''}${busy ? ' is-busy' : ''}`}
         role="button"
         tabIndex={0}
-        aria-label="Upload a PNG with a transparent background"
+        aria-label="Upload a PNG"
         onClick={() => !busy && inputRef.current?.click()}
         onKeyDown={(e) => {
           if (!busy && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click();
@@ -82,8 +120,8 @@ export default function UploadZone({ busy, error, loadedName, thumbnail, onFile,
             </svg>
             <p className="dz-title">DROP A PNG ON THE PLATE</p>
             <p className="dz-sub">
-              or click to browse · <strong>transparent background required</strong> — the part&apos;s
-              silhouette is cut from the alpha channel
+              or click to browse · <strong>transparent background preferred</strong> — the part&apos;s
+              silhouette is cut from the alpha channel. Opaque backgrounds get removed on the bench.
             </p>
           </div>
         )}

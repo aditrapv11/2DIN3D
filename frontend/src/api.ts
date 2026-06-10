@@ -29,6 +29,18 @@ export interface ColorGroup {
   display: Rgb;
 }
 
+/** What the backend did about an opaque background on this analysis. */
+export interface BackgroundInfo {
+  /** true if a background was removed (edge-connected flood fill). */
+  applied: boolean;
+  /** [r,g,b] removed, when applied. */
+  color: Rgb | null;
+  /** Tolerance used (Euclidean RGB distance), when applied. */
+  tolerance: number | null;
+  /** true when the backend auto-detected the border color (>=70% uniform). */
+  auto: boolean;
+}
+
 export interface AnalyzeResponse {
   imageId: string;
   width_px: number;
@@ -37,6 +49,39 @@ export interface AnalyzeResponse {
   thumbnail: string;
   clusters: Cluster[];
   suggestedGroups: ColorGroup[];
+  background: BackgroundInfo;
+}
+
+/**
+ * Returned (200) instead of clusters when the PNG is (near-)fully opaque and
+ * the border color is NOT uniform enough to auto-remove: the user must pick
+ * the background color, then analyze is re-POSTed with imageId + bg (+ bg_tol).
+ */
+export interface NeedsBackgroundPickResponse {
+  imageId: string;
+  needsBackgroundPick: true;
+  /** data:image/png;base64,... — resized; do NOT use it for pixel-picking. */
+  thumbnail: string;
+  width_px: number;
+  height_px: number;
+  suggestedBg: Rgb;
+}
+
+export type AnalyzeResult = AnalyzeResponse | NeedsBackgroundPickResponse;
+
+/** Discriminates the analyze union: pick-request vs normal cluster response. */
+export function needsBackgroundPick(r: AnalyzeResult): r is NeedsBackgroundPickResponse {
+  return 'needsBackgroundPick' in r && r.needsBackgroundPick === true;
+}
+
+/**
+ * Re-analysis of a previous upload with explicit background removal —
+ * no file re-upload; `bg` is a 6-digit hex WITHOUT '#', `bgTol` 0–128.
+ */
+export interface ReanalyzeParams {
+  imageId: string;
+  bg: string;
+  bgTol: number;
 }
 
 export interface GenerateRequest {
@@ -59,7 +104,11 @@ export interface Dims {
   z_mm: number;
 }
 
-/** Parts are in 3MF part order — the order Bambu Studio maps filament slots. */
+/**
+ * Parts come in SLOT ORDER (index 0 = Outline, then color groups as sent in
+ * the request). A group whose geometry ends up empty is OMITTED — match parts
+ * to slots by `name`, never by position, when displaying slot numbers.
+ */
 export interface Part {
   name: string;
   display: Rgb;
@@ -90,7 +139,10 @@ export interface GenerateResponse {
    * prints as separate loose pieces. With a base it is always 1.
    */
   islands: number;
+  /** Things the user may care about (lost detail). */
   warnings: string[];
+  /** Benign info ("rescued 3 small details…") — render quieter than warnings. */
+  notes: string[];
 }
 
 /** Shape of every API error body: { "detail": "<human-readable message>" }. */
@@ -121,13 +173,24 @@ async function parseError(res: Response): Promise<never> {
   throw new ApiError(res.status, detail);
 }
 
-/** POST /api/analyze — multipart upload, field name `file`. */
-export async function analyzePng(file: File): Promise<AnalyzeResponse> {
+/**
+ * POST /api/analyze — multipart. Either a fresh File upload, or a re-analysis
+ * of a previous upload by `imageId` with explicit background settings.
+ * May return a needs-background-pick response instead of clusters
+ * (narrow with `needsBackgroundPick()`).
+ */
+export async function analyzePng(input: File | ReanalyzeParams): Promise<AnalyzeResult> {
   const form = new FormData();
-  form.append('file', file);
+  if (input instanceof File) {
+    form.append('file', input);
+  } else {
+    form.append('imageId', input.imageId);
+    form.append('bg', input.bg);
+    form.append('bg_tol', String(input.bgTol));
+  }
   const res = await fetch('/api/analyze', { method: 'POST', body: form });
   if (!res.ok) await parseError(res);
-  return (await res.json()) as AnalyzeResponse;
+  return (await res.json()) as AnalyzeResult;
 }
 
 /** POST /api/generate — synchronous, ~5–30 s. */
@@ -141,7 +204,10 @@ export async function generateModel(req: GenerateRequest): Promise<GenerateRespo
   return (await res.json()) as GenerateResponse;
 }
 
-/** GET /api/download/{jobId} — returns the .3mf as an attachment. */
+/**
+ * GET /api/download/{jobId} — returns the .3mf as an attachment named
+ * `<artwork-stem>-<product>.3mf` (server-set Content-Disposition).
+ */
 export function downloadUrl(jobId: string): string {
   return `/api/download/${encodeURIComponent(jobId)}`;
 }

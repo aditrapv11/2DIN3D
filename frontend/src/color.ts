@@ -10,6 +10,14 @@ export function luminance(rgb: Rgb): number {
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
 
+/**
+ * "Not dark" check for the slot-1 backing note: luminance > 100 on the
+ * 0–255 scale means the whole printed back will be visibly this color.
+ */
+export function isLightBacking(rgb: Rgb): boolean {
+  return luminance(rgb) * 255 > 100;
+}
+
 export function inkOn(rgb: Rgb): string {
   return luminance(rgb) > 0.55 ? 'rgba(16,13,9,0.92)' : 'rgba(245,238,226,0.95)';
 }

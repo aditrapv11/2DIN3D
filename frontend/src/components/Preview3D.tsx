@@ -64,8 +64,9 @@ function disposeObject(root: Group | Scene): void {
 
 /**
  * In-browser 3D preview of the generated 3MF, sitting on a printer-plate stage.
- * 3MF is z-up; we rotate the model so its front face (z=0) lies DOWN on the
- * plate — the default view is the model's back, exactly like a slicer.
+ * 3MF is z-up with the front face at z=0; we rotate the model so the FRONT
+ * (the art) faces UP — the user sees the finished print as it will look,
+ * even though it prints face-down on the plate.
  * Render-on-demand: frames are drawn only on control changes / resize / load.
  */
 export default function Preview3D({ jobId, parts, dims }: Props) {
@@ -163,9 +164,10 @@ export default function Preview3D({ jobId, parts, dims }: Props) {
           });
         });
 
-        // 3MF is z-up, three.js is y-up: rotate -90° about X so the model lies
-        // flat with its front face (z=0) DOWN on the plate.
-        object.rotation.x = -Math.PI / 2;
+        // 3MF is z-up, three.js is y-up: rotate +90° about X so the model lies
+        // flat with its front face (z=0) UP — art-side toward the camera.
+        // (It still prints face-down; this view shows the finished front.)
+        object.rotation.x = Math.PI / 2;
         object.updateMatrixWorld(true);
         const box = new Box3().setFromObject(object);
         const center = box.getCenter(new Vector3());
@@ -239,7 +241,7 @@ export default function Preview3D({ jobId, parts, dims }: Props) {
         </div>
       )}
       {status === 'ready' && (
-        <span className="stage-3d-hint">drag to orbit · scroll to zoom · real geometry, display-approx colors per filament slot</span>
+        <span className="stage-3d-hint">shown art-side up — it prints face-down on the plate · drag to orbit · scroll to zoom</span>
       )}
     </div>
   );
