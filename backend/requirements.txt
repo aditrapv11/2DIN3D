@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+python-multipart
+numpy
+opencv-python-headless
+shapely
+mapbox_earcut
+Pillow

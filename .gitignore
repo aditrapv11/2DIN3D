@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+node_modules/
+frontend/dist/
+backend/test_mullet.3mf
+backend/test_mullet_hand.3mf
+backend/test_mullet.svg
+.env
