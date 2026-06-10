@@ -1,12 +1,18 @@
 """Traced regions -> watertight multi-part 3MF (in-memory bytes).
 
-Z is thickness (parts lie flat on the plate), front face at z=0, printed
-face-down. X is mirrored so the flipped-over printed front matches the artwork.
-
-Both products share one structure (stacked-shells trick):
-  - color bodies + outline strokes: z [0, t_color]
-  - full-silhouette backing slab:   z [t_color, t_total]
-Bookmark: t_color 0.6, t_total 1.2. Coaster: t_color 1.0, t_total 4.3.
+Z is thickness (parts lie flat on the plate). Two layouts, driven by the
+product's `face` (products.py):
+  face='down' (everything but the tray): front face at z=0, printed face-down.
+    X is mirrored so the flipped-over printed front matches the artwork.
+    color bodies + outline strokes: z [0, t_color]
+    full-silhouette backing slab:   z [t_color, t_total]
+  face='up' (tray): art inlaid at the TOP of the slab, viewed from above as-is
+    so NOT mirrored.
+    full-base backing slab:         z [0, t_total - t_color]
+    color bodies + outline tiling:  z [t_total - t_color, t_total]
+    wall ring (Outline part):       z [t_total, t_total + wall.h]
+All stacked layers are separate closed shells that abut at the layer plane
+(the stacked-shells trick) - never welded.
 """
 import io
 import zipfile
@@ -18,12 +24,9 @@ from shapely.geometry import MultiPolygon
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
+from .base import wall_ring
+from .products import PRODUCTS
 from .trace import _as_mp
-
-PRODUCTS = {
-    'bookmark': {'t_color': 0.6, 't_total': 1.2},
-    'coaster':  {'t_color': 1.0, 't_total': 4.3},
-}
 
 
 class Mesh:
@@ -62,13 +65,27 @@ def _extrude(mp, z0, z1, to_mm, warnings):
             out.pop()
         return out
 
+    def signed_area(r):
+        return sum(r[i][0] * r[(i + 1) % len(r)][1]
+                   - r[(i + 1) % len(r)][0] * r[i][1]
+                   for i in range(len(r))) / 2.0
+
     meshes = []
     for poly in mp.geoms:
         mesh = Mesh()
         poly = orient(poly, 1.0)  # exterior CCW, holes CW
-        rings = [clean_ring(poly.exterior.coords)] + \
-                [clean_ring(h.coords) for h in poly.interiors]
-        rings = [r for r in rings if len(r) >= 3]
+        # enforce winding in OUTPUT space: a mirroring to_mm (face-down X
+        # flip preserves handedness, the face-up y-only flip reverses it)
+        # would otherwise turn the wall quads inside out against the caps
+        rings = []
+        for ring, hole in [(poly.exterior.coords, False)] + \
+                          [(h.coords, True) for h in poly.interiors]:
+            r = clean_ring(ring)
+            if len(r) < 3:
+                continue
+            if (signed_area(r) < 0) != hole:  # exterior CCW, holes CW
+                r = r[::-1]
+            rings.append(r)
         if not rings:
             continue
         # caps via earcut — float64: float32 silently drops triangles at
@@ -134,20 +151,26 @@ def _verify(meshes):
 def build(traced, product, title, base_poly=None):
     """Build the 3MF. Returns (bytes, parts_info, manifold_stats, warnings).
 
-    With base_poly (coaster base shape, px coords) the backing becomes
-    base - colors and the slab covers the whole base instead of the
-    silhouette - same stacked-shells structure, bigger canvas."""
+    With base_poly (base shape, px coords) the backing becomes base - colors
+    and the slab covers the whole base instead of the silhouette - same
+    stacked-shells structure, bigger canvas. Base interiors (lug hole, sign
+    corner holes) survive both the tiling and the slab, punching through all
+    layers."""
     p = PRODUCTS[product]
     t_color, t_total = p['t_color'], p['t_total']
+    face_up = p['face'] == 'up'
     regions, sil = dict(traced['regions']), traced['sil']
     MM, W, H = traced['MM'], traced['W'], traced['H']
     order = traced['order']
     warnings = []
 
+    wall_mp = None
     if base_poly is not None:
         colors = unary_union([regions[n] for n in order if n != 'Outline'])
         regions['Outline'] = _as_mp(base_poly.difference(colors).buffer(0))
         sil = MultiPolygon([base_poly])
+        if 'wall' in p:
+            wall_mp = _as_mp(wall_ring(base_poly, MM, product))
 
     if sil.geom_type == 'Polygon':
         sil = MultiPolygon([sil])
@@ -166,6 +189,8 @@ def build(traced, product, title, base_poly=None):
     for name in list(regions):
         regions[name] = pinch_open(regions[name])
     sil = pinch_open(sil)
+    if wall_mp is not None:
+        wall_mp = pinch_open(wall_mp)
 
     # snap every part to a 0.5 um grid (px units here) so shapely resolves
     # zero-width spurs / near-coincident points BEFORE meshing - otherwise the
@@ -178,18 +203,33 @@ def build(traced, product, title, base_poly=None):
     sil = set_precision(sil, grid)
     if sil.geom_type == 'Polygon':
         sil = MultiPolygon([sil])
+    if wall_mp is not None:
+        wall_mp = _as_mp(set_precision(wall_mp, grid))
 
-    def to_mm(pts):
-        # px -> mm, flip y up, mirror x for front-face-down printing
-        return [((W - x) * MM, (H - y) * MM) for x, y in pts]
+    if face_up:
+        def to_mm(pts):
+            # px -> mm, flip y up; NOT mirrored - art is viewed from above
+            return [(x * MM, (H - y) * MM) for x, y in pts]
+        z_art = (t_total - t_color, t_total)
+        z_back = (0.0, t_total - t_color)
+    else:
+        def to_mm(pts):
+            # px -> mm, flip y up, mirror x for front-face-down printing
+            return [((W - x) * MM, (H - y) * MM) for x, y in pts]
+        z_art = (0.0, t_color)
+        z_back = (t_color, t_total)
 
     bodies, shells = {}, {}
     for name in order:
         if name == 'Outline':
-            ms = _extrude(regions['Outline'], 0.0, t_color, to_mm, warnings) \
-                + _extrude(sil, t_color, t_total, to_mm, warnings)
+            ms = _extrude(regions['Outline'], *z_art, to_mm, warnings) \
+                + _extrude(sil, *z_back, to_mm, warnings)
+            if wall_mp is not None:
+                # wall stacks on the inlay layer top, abutting (own shells)
+                ms += _extrude(wall_mp, t_total, t_total + p['wall']['h'],
+                               to_mm, warnings)
         else:
-            ms = _extrude(regions[name], 0.0, t_color, to_mm, warnings)
+            ms = _extrude(regions[name], *z_art, to_mm, warnings)
         bodies[name] = _concat(ms)
         shells[name] = ms
 

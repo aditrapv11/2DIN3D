@@ -1,12 +1,15 @@
-import type { BaseShape } from '../api';
+import type { BaseShape, Product } from '../api';
 
 interface Props {
+  product: Product;
+  /** Micro-label stem from PRODUCT_SPECS (e.g. "TRAY SIZE", "SIGN WIDTH"). */
+  lengthLabel: string;
   lengthMm: number;
   min: number;
   max: number;
   widthPx: number;
   heightPx: number;
-  /** Effective base shape ("none" for bookmarks). Shifts the length semantics. */
+  /** Effective base shape: the picked base, or the composer shape for signs. */
   base: BaseShape;
   disabled: boolean;
   onChange: (mm: number) => void;
@@ -19,17 +22,75 @@ export function scaledDims(lengthMm: number, widthPx: number, heightPx: number):
   return { w: (lengthMm * widthPx) / heightPx, h: lengthMm };
 }
 
-export default function SizeSlider({ lengthMm, min, max, widthPx, heightPx, base, disabled, onChange }: Props) {
-  // With a base, length_mm IS the base footprint (disc diameter / square side):
-  // the artwork auto-scales to fit inside a 3 mm rim. Without one, it's the
-  // longest side of the artwork bounding box.
-  const hasBase = base !== 'none';
-  const { w, h } = hasBase
-    ? { w: lengthMm, h: lengthMm }
-    : scaledDims(lengthMm, widthPx, heightPx);
-  const label = hasBase
-    ? `COASTER SIZE — ${base === 'disc' ? 'DISC DIAMETER' : 'SIDE LENGTH'}`
-    : 'LONGEST SIDE';
+/**
+ * Footprint W × H in mm per CONTRACT length semantics:
+ * - bookmark / coaster base "none" — artwork bounding box (longest side = length);
+ * - coaster with a base — base size × base size;
+ * - keychain / bagtag / tray — base size × base size (keychain/bagtag lug
+ *   extends beyond it; tray length is the OUTER footprint);
+ * - sign — width = length, height follows the plaque aspect
+ *   (rect/pill 37.5%, pennant 33%).
+ */
+export function footprintDims(
+  product: Product,
+  base: BaseShape,
+  lengthMm: number,
+  widthPx: number,
+  heightPx: number,
+): { w: number; h: number } {
+  if (product === 'sign') {
+    return { w: lengthMm, h: base === 'pennant' ? lengthMm / 3 : lengthMm * 0.375 };
+  }
+  if (product === 'keychain' || product === 'bagtag' || product === 'tray') {
+    return { w: lengthMm, h: lengthMm };
+  }
+  return base === 'none' ? scaledDims(lengthMm, widthPx, heightPx) : { w: lengthMm, h: lengthMm };
+}
+
+/** Base-shape qualifier for the micro-label. */
+function baseWord(base: BaseShape): string {
+  switch (base) {
+    case 'disc':
+      return 'DISC DIAMETER';
+    case 'square':
+      return 'SIDE LENGTH';
+    case 'octagon':
+      return 'ACROSS FLATS';
+    default:
+      return '';
+  }
+}
+
+export default function SizeSlider({
+  product,
+  lengthLabel,
+  lengthMm,
+  min,
+  max,
+  widthPx,
+  heightPx,
+  base,
+  disabled,
+  onChange,
+}: Props) {
+  const { w, h } = footprintDims(product, base, lengthMm, widthPx, heightPx);
+  const silhouette = product !== 'sign' && base === 'none';
+  const label = silhouette
+    ? 'LONGEST SIDE'
+    : product === 'sign'
+      ? `${lengthLabel} — ${base.toUpperCase()} PLAQUE`
+      : `${lengthLabel} — ${baseWord(base)}`;
+  // Dims-line qualifier: what the W × H readout actually measures.
+  const dimsSuffix =
+    product === 'keychain' || product === 'bagtag'
+      ? ' base + lug'
+      : product === 'sign'
+        ? ' plaque'
+        : product === 'tray'
+          ? ' outer footprint'
+          : silhouette
+            ? ''
+            : ' base';
   return (
     <div className="size-block">
       <div className="size-head">
@@ -46,13 +107,19 @@ export default function SizeSlider({ lengthMm, min, max, widthPx, heightPx, base
         step={1}
         value={lengthMm}
         disabled={disabled}
-        aria-label={hasBase ? 'Base size in millimeters' : 'Longest side in millimeters'}
+        aria-label={
+          silhouette
+            ? 'Longest side in millimeters'
+            : product === 'sign'
+              ? 'Sign width in millimeters'
+              : 'Base size in millimeters'
+        }
         onChange={(e) => onChange(Number(e.target.value))}
       />
       <div className="size-foot">
         <span className="size-bound">{min} mm</span>
         <span className="size-dims">
-          = {w.toFixed(1)} × {h.toFixed(1)} mm{hasBase ? ' base' : ''}
+          = {w.toFixed(1)} × {h.toFixed(1)} mm{dimsSuffix}
         </span>
         <span className="size-bound">{max} mm</span>
       </div>

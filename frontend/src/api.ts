@@ -5,14 +5,29 @@
 
 export type Rgb = [number, number, number];
 
-export type Product = 'bookmark' | 'coaster';
+export type Product = 'bookmark' | 'coaster' | 'keychain' | 'bagtag' | 'sign' | 'tray';
 
 /**
- * Coaster base shape. "none" = silhouette only; "disc" / "square" inlay the
- * artwork in a solid base (length_mm becomes the base size, artwork
- * auto-scales to fit inside a 3 mm rim). 400 if non-none with product=bookmark.
+ * Footprint base shape. "none" = silhouette only (bookmark, or coaster without
+ * a base); the rest inlay the artwork in a solid base (length_mm becomes the
+ * base size). Allowed values depend on the product (see CONTRACT product
+ * facts): coaster none/disc/square; keychain/bagtag disc/square (required);
+ * tray disc/octagon (required); sign rect/pill/pennant (the compose shape).
+ * 400 on a shape the product doesn't support.
  */
-export type BaseShape = 'none' | 'disc' | 'square';
+export type BaseShape = 'none' | 'disc' | 'square' | 'octagon' | 'rect' | 'pill' | 'pennant';
+
+/** Sign typeface (bundled OFL fonts on the backend). */
+export type SignFont = 'archivo' | 'nunito' | 'zilla';
+
+/**
+ * Sign plaque shape — drives the compose canvas aspect (rect/pill height =
+ * 37.5% of width, pennant = 33%) and is sent again to generate as `base`.
+ */
+export type SignShape = 'rect' | 'pill' | 'pennant';
+
+/** Where an optional sign logo sits relative to the text. */
+export type LogoPlacement = 'left' | 'right' | 'above';
 
 /** A dominant color extracted from the opaque pixels (k-means, up to 8). */
 export interface Cluster {
@@ -84,16 +99,50 @@ export interface ReanalyzeParams {
   bgTol: number;
 }
 
+/**
+ * Sign composition (POST /api/compose) — the artwork is built in-app: text
+ * (+ optional logo) rendered onto a transparent canvas shaped for the plaque.
+ */
+export interface ComposeParams {
+  /** 1–2 lines separated by '\n', each 1–24 chars after trimming. */
+  text: string;
+  font: SignFont;
+  shape: SignShape;
+  /**
+   * 6-digit hex WITHOUT '#'. Cosmetic only — it sets the cluster color for
+   * grouping/preview; the printed color is whatever filament the slot maps to.
+   */
+  textColor: string;
+  /**
+   * Optional PNG logo. Must have transparency, or an auto-removable uniform
+   * background — there is no pick-loop for logos (400 with a detail instead).
+   */
+  logo?: File;
+  /** Required when `logo` is sent, ignored otherwise. */
+  logoPlacement?: LogoPlacement;
+}
+
 export interface GenerateRequest {
   imageId: string;
   product: Product;
   /**
-   * With base "none": longest side of the artwork bounding box, in mm.
-   * With a base: the BASE size (disc diameter / square side), in mm.
+   * Length semantics by product (CONTRACT.md):
+   * bookmark / coaster with base "none" — longest side of the artwork;
+   * coaster/keychain/bagtag/tray with a base — the BASE size (disc diameter /
+   * square side / octagon across-flats), keychain/bagtag excluding the lug;
+   * sign — the plaque WIDTH (height follows the shape aspect).
    */
   length_mm: number;
-  /** Coaster only; optional, defaults to "none". */
+  /**
+   * Optional, defaults to "none" (only valid where the product allows it —
+   * mandatory for keychain/bagtag/sign/tray, see BaseShape).
+   */
   base?: BaseShape;
+  /**
+   * Sign only: corner hanging holes (4 mm dia, one per plaque corner).
+   * 400 if true on any other product.
+   */
+  holes?: boolean;
   /** 2–4 groups; index 0 MUST be the outline/backing. */
   groups: ColorGroup[];
 }
@@ -191,6 +240,31 @@ export async function analyzePng(input: File | ReanalyzeParams): Promise<Analyze
   const res = await fetch('/api/analyze', { method: 'POST', body: form });
   if (!res.ok) await parseError(res);
   return (await res.json()) as AnalyzeResult;
+}
+
+/**
+ * POST /api/compose — multipart, sign only. Renders the text (+ optional
+ * logo) onto a plaque-shaped transparent canvas and runs the normal analyze
+ * on it: the response is exactly the analyze response (never a background
+ * pick — `background.applied` is always false). The session then flows into
+ * /api/generate with product "sign" and base = the same shape.
+ */
+export async function composeSign(
+  params: ComposeParams,
+  signal?: AbortSignal,
+): Promise<AnalyzeResponse> {
+  const form = new FormData();
+  form.append('text', params.text);
+  form.append('font', params.font);
+  form.append('shape', params.shape);
+  form.append('text_color', params.textColor);
+  if (params.logo !== undefined) {
+    form.append('logo', params.logo);
+    form.append('logo_placement', params.logoPlacement ?? 'left');
+  }
+  const res = await fetch('/api/compose', { method: 'POST', body: form, signal });
+  if (!res.ok) await parseError(res);
+  return (await res.json()) as AnalyzeResponse;
 }
 
 /**

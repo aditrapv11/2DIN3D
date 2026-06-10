@@ -10,6 +10,8 @@ interface Props {
   result: GenerateResponse;
   stale: boolean;
   product: Product;
+  /** Display name from PRODUCT_SPECS ("bag tag", "dice tray", the rest as-is). */
+  productLabel: string;
   /** Base shape the result was built with ("none" for bookmarks). */
   builtBase: BaseShape;
   /**
@@ -193,9 +195,18 @@ function IslandsWarning({
   );
 }
 
-export default function ResultPanel({ result, stale, product, builtBase, builtGroups, onAddBase }: Props) {
+export default function ResultPanel({
+  result,
+  stale,
+  product,
+  productLabel,
+  builtBase,
+  builtGroups,
+  onAddBase,
+}: Props) {
   const { parts, metrics, warnings, jobId, islands } = result;
   const notes = result.notes ?? [];
+  const isTray = product === 'tray';
 
   // Parts may omit empty groups — derive each part's TRUE slot number by
   // matching its name against the request's groups (slot = group index + 1).
@@ -216,6 +227,14 @@ export default function ResultPanel({ result, stale, product, builtBase, builtGr
       )}
 
       <ResultHero key={jobId} result={result} />
+
+      {isTray && (
+        <div className="note-chips">
+          <span className="note-chip">
+            dice tray: art faces UP in the floor · walls included — z = 3 mm floor + 13 mm walls
+          </span>
+        </div>
+      )}
 
       {islands > 1 && builtBase === 'none' && (
         <IslandsWarning islands={islands} product={product} onAddBase={onAddBase} />
@@ -246,8 +265,10 @@ export default function ResultPanel({ result, stale, product, builtBase, builtGr
           <h3 className="panel-title">FILAMENT MAP</h3>
           <p className="parts-copy">
             In Bambu Studio, assign filaments <strong>by these slot numbers</strong>: slot 1 ={' '}
-            {outlineName} — it also prints the backing — then each color slot as listed. The 3MF
-            parts arrive in this same order (an empty slot&apos;s number is skipped).
+            {outlineName} — it also prints the{' '}
+            {isTray ? 'floor backing and the walls' : 'backing and any base'} — then each color
+            slot as listed. The 3MF parts arrive in this same order (an empty slot&apos;s number is
+            skipped).
           </p>
           {lightBacking && (
             <p className="slot-note">
@@ -277,15 +298,27 @@ export default function ResultPanel({ result, stale, product, builtBase, builtGr
 
       <div className="print-card">
         <h3 className="panel-title">PRESS SETTINGS — P1S</h3>
-        <ul className="print-list">
-          <li><strong>0.4 mm</strong> nozzle · <strong>0.2 mm</strong> layers</li>
-          <li><strong>No supports</strong> — flat part, nothing overhangs</li>
-          <li>Print <strong>front face down</strong> on the textured plate</li>
-          <li>
-            The model prints face-down, so the slicer&apos;s top view shows <em>mirrored</em> art —
-            that&apos;s correct. The plate side is the front.
-          </li>
-        </ul>
+        {isTray ? (
+          <ul className="print-list">
+            <li><strong>0.4 mm</strong> nozzle · <strong>0.2 mm</strong> layers</li>
+            <li><strong>No supports</strong> — the walls rise straight, nothing overhangs</li>
+            <li>Print <strong>floor down</strong> — the art faces <em>up</em>, inlaid into the tray floor</li>
+            <li>
+              The {productLabel} is <em>not</em> mirrored — the slicer&apos;s top view shows the
+              art exactly as composed, walls included.
+            </li>
+          </ul>
+        ) : (
+          <ul className="print-list">
+            <li><strong>0.4 mm</strong> nozzle · <strong>0.2 mm</strong> layers</li>
+            <li><strong>No supports</strong> — flat part, nothing overhangs</li>
+            <li>Print <strong>front face down</strong> on the textured plate</li>
+            <li>
+              The {productLabel} prints face-down, so the slicer&apos;s top view shows{' '}
+              <em>mirrored</em> art — that&apos;s correct. The plate side is the front.
+            </li>
+          </ul>
+        )}
       </div>
     </div>
   );

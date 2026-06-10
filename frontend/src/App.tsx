@@ -7,6 +7,7 @@ import type {
   GenerateResponse,
   Product,
   Rgb,
+  SignShape,
 } from './api';
 import { analyzePng, generateModel, needsBackgroundPick } from './api';
 import { dominantDisplay } from './color';
@@ -17,16 +18,93 @@ import ConfirmButton from './components/ConfirmButton';
 import GroupMapper, { type GroupSlot } from './components/GroupMapper';
 import ProductPicker from './components/ProductPicker';
 import ResultPanel from './components/ResultPanel';
-import SizeSlider, { scaledDims } from './components/SizeSlider';
+import SignComposer from './components/SignComposer';
+import SizeSlider, { footprintDims } from './components/SizeSlider';
 import UploadZone from './components/UploadZone';
 
 // ---------------------------------------------------------------------------
-// Product facts (CONTRACT.md)
+// Product facts (CONTRACT.md product-facts table) + per-product UI metadata
 // ---------------------------------------------------------------------------
 
-const PRODUCT_SPECS: Record<Product, { min: number; max: number; def: number }> = {
-  bookmark: { min: 80, max: 250, def: 150 },
-  coaster: { min: 60, max: 150, def: 95 },
+export interface ProductSpec {
+  min: number;
+  max: number;
+  def: number;
+  /** Display name ("bag tag", "dice tray" — the rest as-is). */
+  label: string;
+  /**
+   * Base shapes pickable in step 04. Single-entry lists render no picker;
+   * the sign's "base" is the plaque shape and lives in the composer instead.
+   */
+  bases: BaseShape[];
+  defaultBase: BaseShape;
+  /** Micro-label stem for the size slider (length semantics). */
+  lengthLabel: string;
+  /** One-line bench copy under the product picker. */
+  tagline: string;
+}
+
+export const PRODUCT_SPECS: Record<Product, ProductSpec> = {
+  bookmark: {
+    min: 80,
+    max: 250,
+    def: 150,
+    label: 'bookmark',
+    bases: ['none'],
+    defaultBase: 'none',
+    lengthLabel: 'LONGEST SIDE',
+    tagline: '1.2 mm thin slab, cut to the artwork silhouette — colors inlaid into the front face.',
+  },
+  coaster: {
+    min: 60,
+    max: 150,
+    def: 95,
+    label: 'coaster',
+    bases: ['none', 'disc', 'square'],
+    defaultBase: 'none',
+    lengthLabel: 'COASTER SIZE',
+    tagline: '4.3 mm slab — silhouette, or art inlaid in a disc / rounded-square base.',
+  },
+  keychain: {
+    min: 35,
+    max: 60,
+    def: 45,
+    label: 'keychain',
+    bases: ['disc', 'square'],
+    defaultBase: 'disc',
+    lengthLabel: 'FOB SIZE',
+    tagline: 'pocket fob on a disc or square base — hanger lug with a 5 mm ring hole.',
+  },
+  bagtag: {
+    min: 50,
+    max: 90,
+    def: 70,
+    label: 'bag tag',
+    bases: ['disc', 'square'],
+    defaultBase: 'disc',
+    lengthLabel: 'TAG SIZE',
+    tagline: 'luggage tag on a disc or square base — lug with a 14 × 4 mm strap slot.',
+  },
+  sign: {
+    min: 100,
+    max: 220,
+    def: 160,
+    label: 'sign',
+    bases: ['rect', 'pill', 'pennant'],
+    defaultBase: 'rect',
+    lengthLabel: 'SIGN WIDTH',
+    tagline: 'no PNG needed — type the text on the bench, pick a typeface and plaque shape.',
+  },
+  tray: {
+    min: 150,
+    max: 250,
+    def: 220,
+    label: 'dice tray',
+    bases: ['disc', 'octagon'],
+    defaultBase: 'disc',
+    lengthLabel: 'TRAY SIZE',
+    tagline: '3 mm floor + 13 mm walls — art inlaid face-UP into the tray floor.',
+  },
 };
 
 const OUTLINE_FALLBACK: Rgb = [10, 10, 10];
@@ -41,8 +119,10 @@ const GENERATE_TIMEOUT_MESSAGE =
   'the build was taking too long (>2 min) and was abandoned — try a smaller size or simpler artwork.';
 
 // ---------------------------------------------------------------------------
-// State machine: idle → analyzing → (pickingBackground ⇄) configuring →
-//                generating → result
+// State machine: product is picked FIRST (step 01) and survives artwork
+// changes. Artwork: idle → analyzing → (pickingBackground ⇄) configuring →
+// generating → result. Signs skip the upload path: the composer dispatches
+// COMPOSE_OK (the ANALYZE_OK path + the plaque shape).
 // ---------------------------------------------------------------------------
 
 type Phase = 'idle' | 'analyzing' | 'pickingBackground' | 'configuring' | 'generating' | 'result';
@@ -72,8 +152,12 @@ interface State {
   slots: GroupSlot[];
   product: Product;
   lengthMm: number;
-  /** Coaster base shape; bookmarks always send "none". */
+  /** Picked base shape (always one of the product's allowed bases; not used for signs). */
   base: BaseShape;
+  /** Sign only: the plaque shape the CURRENT analysis was composed with. */
+  signShape: SignShape;
+  /** Sign only: corner hanging holes. */
+  holes: boolean;
   // output
   result: GenerateResponse | null;
   /** Snapshot of the request that produced `result`, to flag stale builds. */
@@ -83,6 +167,7 @@ interface State {
 type Action =
   | { type: 'ANALYZE_START'; fileName: string; file: File }
   | { type: 'ANALYZE_OK'; data: AnalyzeResponse }
+  | { type: 'COMPOSE_OK'; data: AnalyzeResponse; shape: SignShape }
   | { type: 'ANALYZE_NEEDS_PICK'; imageId: string; suggestedBg: Rgb }
   | { type: 'OPEN_ADJUST' }
   | { type: 'CANCEL_PICK' }
@@ -91,11 +176,16 @@ type Action =
   | { type: 'SET_PRODUCT'; product: Product }
   | { type: 'SET_LENGTH'; lengthMm: number }
   | { type: 'SET_BASE'; base: BaseShape }
+  | { type: 'SET_HOLES'; holes: boolean }
   | { type: 'GENERATE_START' }
   | { type: 'GENERATE_OK'; data: GenerateResponse; builtWith: string }
   | { type: 'GENERATE_FAIL'; message: string }
   | { type: 'GENERATE_CANCEL' }
   | { type: 'RESET' };
+
+function emptySlots(): GroupSlot[] {
+  return SLOT_NAMES.map((name) => ({ name, clusterIds: [] }));
+}
 
 const initialState: State = {
   phase: 'idle',
@@ -105,17 +195,19 @@ const initialState: State = {
   pick: null,
   uploadError: null,
   generateError: null,
-  slots: SLOT_NAMES.map((name) => ({ name, clusterIds: [] })),
+  slots: emptySlots(),
   product: 'bookmark',
   lengthMm: PRODUCT_SPECS.bookmark.def,
   base: 'none',
+  signShape: 'rect',
+  holes: false,
   result: null,
   builtWith: null,
 };
 
 /** Map suggestedGroups onto the 4 fixed slots; any stray clusters land in Outline. */
 function slotsFromAnalyze(a: AnalyzeResponse): GroupSlot[] {
-  const slots: GroupSlot[] = SLOT_NAMES.map((name) => ({ name, clusterIds: [] }));
+  const slots = emptySlots();
   a.suggestedGroups.slice(0, 4).forEach((g, i) => {
     const slot = slots[i];
     if (slot) slot.clusterIds = [...g.clusterIds];
@@ -130,12 +222,34 @@ function slotsFromAnalyze(a: AnalyzeResponse): GroupSlot[] {
   return slots;
 }
 
+/** Wipe everything artwork-related but KEEP the step-01 product selection. */
+function clearedArtwork(state: State): State {
+  return {
+    ...state,
+    phase: 'idle',
+    fileName: null,
+    file: null,
+    analyze: null,
+    pick: null,
+    uploadError: null,
+    generateError: null,
+    slots: emptySlots(),
+    result: null,
+    builtWith: null,
+  };
+}
+
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'ANALYZE_START':
-      return { ...initialState, phase: 'analyzing', fileName: action.fileName, file: action.file };
+      return {
+        ...clearedArtwork(state),
+        phase: 'analyzing',
+        fileName: action.fileName,
+        file: action.file,
+      };
     // Any successful (re-)analysis is a NEW analysis: new imageId/clusters —
-    // slots, product config and any previous build all reset here.
+    // slots and any previous build reset here; product config survives.
     case 'ANALYZE_OK':
       return {
         ...state,
@@ -144,9 +258,20 @@ function reducer(state: State, action: Action): State {
         pick: null,
         uploadError: null,
         slots: slotsFromAnalyze(action.data),
-        product: 'bookmark',
-        lengthMm: PRODUCT_SPECS.bookmark.def,
-        base: 'none',
+        result: null,
+        builtWith: null,
+      };
+    // Sign compose success: the same ANALYZE_OK path, plus the plaque shape
+    // the artwork was composed with (it becomes the generate request's base).
+    case 'COMPOSE_OK':
+      return {
+        ...state,
+        phase: 'configuring',
+        analyze: action.data,
+        pick: null,
+        uploadError: null,
+        slots: slotsFromAnalyze(action.data),
+        signShape: action.shape,
         result: null,
         builtWith: null,
       };
@@ -164,7 +289,7 @@ function reducer(state: State, action: Action): State {
           initialTol: 32,
           fromConfiguring: false,
         },
-        slots: SLOT_NAMES.map((name) => ({ name, clusterIds: [] })),
+        slots: emptySlots(),
         result: null,
         builtWith: null,
       };
@@ -186,9 +311,9 @@ function reducer(state: State, action: Action): State {
       // Only adjust-mode picks can cancel back; the existing analysis is untouched.
       return state.pick?.fromConfiguring && state.analyze
         ? { ...state, phase: 'configuring', pick: null }
-        : { ...initialState };
+        : clearedArtwork(state);
     case 'ANALYZE_FAIL':
-      return { ...initialState, uploadError: action.message };
+      return { ...clearedArtwork(state), uploadError: action.message };
     case 'MOVE_CLUSTER': {
       const slots = state.slots.map((s, i) => ({
         ...s,
@@ -201,12 +326,37 @@ function reducer(state: State, action: Action): State {
       }));
       return { ...state, slots };
     }
-    case 'SET_PRODUCT':
-      return { ...state, product: action.product, lengthMm: PRODUCT_SPECS[action.product].def };
+    case 'SET_PRODUCT': {
+      if (action.product === state.product) return state;
+      const next = PRODUCT_SPECS[action.product];
+      // To or from "sign" the artwork source changes (composer vs upload):
+      // the analysis can't carry over — full artwork reset, new product kept.
+      if (action.product === 'sign' || state.product === 'sign') {
+        return {
+          ...initialState,
+          product: action.product,
+          lengthMm: next.def,
+          base: next.defaultBase,
+        };
+      }
+      // Between upload-fed products the analysis survives: keep slots/artwork
+      // (and any previous result — the stale banner flags it), snap the length
+      // to the new spec's default, and keep the base only if still allowed.
+      return {
+        ...state,
+        product: action.product,
+        lengthMm: next.def,
+        base: next.bases.includes(state.base) ? state.base : next.defaultBase,
+        holes: false,
+        generateError: null,
+      };
+    }
     case 'SET_LENGTH':
       return { ...state, lengthMm: action.lengthMm };
     case 'SET_BASE':
       return { ...state, base: action.base };
+    case 'SET_HOLES':
+      return { ...state, holes: action.holes };
     case 'GENERATE_START':
       return { ...state, phase: 'generating', generateError: null };
     case 'GENERATE_OK':
@@ -226,7 +376,7 @@ function reducer(state: State, action: Action): State {
         generateError: null,
       };
     case 'RESET':
-      return initialState;
+      return clearedArtwork(state);
   }
 }
 
@@ -257,8 +407,10 @@ export default function App() {
   /** 120 s backstop timer for the in-flight generate run. */
   const generateTimerRef = useRef<number | null>(null);
 
-  // Effective base: coaster-only — bookmarks always send "none" (contract 400s otherwise).
-  const effectiveBase: BaseShape = state.product === 'coaster' ? state.base : 'none';
+  // Effective base sent to generate: the sign's base IS its composed plaque
+  // shape; bookmarks are always "none"; everything else is the picked base
+  // (never "none" for keychain/bagtag/tray — their specs don't offer it).
+  const effectiveBase: BaseShape = state.product === 'sign' ? state.signShape : state.base;
 
   const handleFile = useCallback(async (file: File) => {
     dispatch({ type: 'ANALYZE_START', fileName: file.name, file });
@@ -296,16 +448,24 @@ export default function App() {
     [state.pick],
   );
 
+  /** Sign composer success — the ANALYZE_OK path plus the plaque shape used. */
+  const handleComposed = useCallback((data: AnalyzeResponse, shape: SignShape) => {
+    dispatch({ type: 'COMPOSE_OK', data, shape });
+  }, []);
+
   const request: GenerateRequest | null = useMemo(() => {
     if (!analyze) return null;
-    return {
+    const req: GenerateRequest = {
       imageId: analyze.imageId,
       product: state.product,
       length_mm: state.lengthMm,
       base: effectiveBase,
       groups: buildGroups(state.slots, analyze),
     };
-  }, [analyze, state.product, state.lengthMm, effectiveBase, state.slots]);
+    // holes is sign-only (the contract 400s on true anywhere else).
+    if (state.product === 'sign') req.holes = state.holes;
+    return req;
+  }, [analyze, state.product, state.lengthMm, effectiveBase, state.holes, state.slots]);
 
   /**
    * Run a generate request (the CTA path and the islands fix-it share this).
@@ -378,13 +538,14 @@ export default function App() {
 
   /**
    * One-click fix from the islands warning: set base = disc AND immediately
-   * re-generate (same path as pressing the plate). The progress state replaces
-   * the stale result while the rebuild runs.
+   * re-generate (same path as pressing the plate). Coaster-specific — the
+   * mandatory-base products always report islands = 1, so the warning (and
+   * this fix-it) never fires for them.
    */
   const handleAddBase = useCallback(() => {
     if (!analyze) return;
     // The warning's action only exists for coaster builds; if the product
-    // picker drifted to bookmark since, bring it back in sync.
+    // picker drifted to another upload-fed product since, bring it back in sync.
     const lengthMm = state.product === 'coaster' ? state.lengthMm : PRODUCT_SPECS.coaster.def;
     if (state.product !== 'coaster') dispatch({ type: 'SET_PRODUCT', product: 'coaster' });
     dispatch({ type: 'SET_BASE', base: 'disc' });
@@ -409,19 +570,17 @@ export default function App() {
       ? JSON.stringify(request) !== state.builtWith
       : false;
   const busy = phase === 'generating';
-  // With a base, the footprint is the base itself (length × length); the
-  // artwork auto-scales to fit inside its 3 mm rim.
   const dims = analyze
-    ? effectiveBase !== 'none'
-      ? { w: state.lengthMm, h: state.lengthMm }
-      : scaledDims(state.lengthMm, analyze.width_px, analyze.height_px)
+    ? footprintDims(state.product, effectiveBase, state.lengthMm, analyze.width_px, analyze.height_px)
     : null;
+  const lugSuffix = state.product === 'keychain' || state.product === 'bagtag' ? ' + lug' : '';
   /** The request snapshot the current result was built with. */
   const builtRequest: GenerateRequest | null = useMemo(
     () => (state.builtWith !== null ? (JSON.parse(state.builtWith) as GenerateRequest) : null),
     [state.builtWith],
   );
   const builtBase: BaseShape = builtRequest?.base ?? 'none';
+  const builtProduct: Product = builtRequest?.product ?? state.product;
 
   // When a generation completes, bring the fresh result panel into view.
   const resultJobId = state.result?.jobId;
@@ -429,6 +588,9 @@ export default function App() {
     if (resultJobId === undefined) return;
     resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [resultJobId]);
+
+  const isSign = state.product === 'sign';
+  const configReady = analyze !== null && phase !== 'pickingBackground';
 
   return (
     <div className="shell">
@@ -444,19 +606,39 @@ export default function App() {
           </div>
         </div>
         <p className="tagline">
-          Press a PNG into a multi-color print — bookmarks &amp; coasters, inlaid in filament.
+          Press your art into a multi-color print — bookmarks, coasters, keychains, bag tags,
+          signs &amp; dice trays, inlaid in filament.
         </p>
       </header>
 
       <main>
-        {/* ── 01 LOAD ───────────────────────────────────────────────── */}
+        {/* ── 01 SELECT PRODUCT ─────────────────────────────────────── */}
         <section className="step">
           <div className="step-head">
             <span className="step-no">01</span>
-            <h2 className="step-title">LOAD ARTWORK</h2>
+            <h2 className="step-title">SELECT PRODUCT</h2>
             <span className="step-rule" aria-hidden="true" />
           </div>
-          {phase === 'pickingBackground' && state.file !== null && state.pick !== null ? (
+          <ProductPicker
+            value={state.product}
+            disabled={busy || phase === 'analyzing'}
+            onChange={(p) => dispatch({ type: 'SET_PRODUCT', product: p })}
+          />
+          <p className="product-tagline">
+            <span className="product-tagline-name">{spec.label}</span> — {spec.tagline}
+          </p>
+        </section>
+
+        {/* ── 02 ARTWORK ────────────────────────────────────────────── */}
+        <section className="step reveal" key={isSign ? 'art-sign' : 'art-upload'}>
+          <div className="step-head">
+            <span className="step-no">02</span>
+            <h2 className="step-title">{isSign ? 'COMPOSE ARTWORK' : 'LOAD ARTWORK'}</h2>
+            <span className="step-rule" aria-hidden="true" />
+          </div>
+          {isSign ? (
+            <SignComposer disabled={busy} onComposed={handleComposed} />
+          ) : phase === 'pickingBackground' && state.file !== null && state.pick !== null ? (
             <BackgroundPicker
               file={state.file}
               fileName={state.fileName ?? 'artwork.png'}
@@ -482,18 +664,18 @@ export default function App() {
           )}
         </section>
 
-        {/* ── 02 MAP FILAMENTS ─────────────────────────────────────── */}
-        {analyze && phase !== 'pickingBackground' && (
+        {/* ── 03 MAP FILAMENTS ─────────────────────────────────────── */}
+        {configReady && analyze && (
           <section className="step reveal">
             <div className="step-head">
-              <span className="step-no">02</span>
+              <span className="step-no">03</span>
               <h2 className="step-title">MAP FILAMENTS</h2>
               <span className="step-rule" aria-hidden="true" />
             </div>
 
             <div className="config-grid">
               <div className="art-card checker">
-                <img src={analyze.thumbnail} alt="uploaded artwork" />
+                <img src={analyze.thumbnail} alt={isSign ? 'composed sign artwork' : 'uploaded artwork'} />
                 <span className="art-px">
                   {analyze.width_px} × {analyze.height_px} px
                 </span>
@@ -505,22 +687,26 @@ export default function App() {
                 onMove={(clusterId, slotIndex) => dispatch({ type: 'MOVE_CLUSTER', clusterId, slotIndex })}
               />
             </div>
+          </section>
+        )}
 
-            <div className="step-sub">
-              <span className="micro-label">PRODUCT</span>
+        {/* ── 04 CONFIGURE & BUILD ─────────────────────────────────── */}
+        {configReady && analyze && (
+          <section className="step reveal">
+            <div className="step-head">
+              <span className="step-no">04</span>
+              <h2 className="step-title">CONFIGURE &amp; BUILD</h2>
+              <span className="step-rule" aria-hidden="true" />
             </div>
-            <ProductPicker
-              value={state.product}
-              disabled={busy}
-              onChange={(p) => dispatch({ type: 'SET_PRODUCT', product: p })}
-            />
 
-            {state.product === 'coaster' && (
+            {!isSign && spec.bases.length > 1 && (
               <>
                 <div className="step-sub">
                   <span className="micro-label">BASE</span>
                 </div>
                 <BaseShapePicker
+                  product={state.product}
+                  options={spec.bases}
                   value={state.base}
                   disabled={busy}
                   onChange={(b) => dispatch({ type: 'SET_BASE', base: b })}
@@ -528,7 +714,22 @@ export default function App() {
               </>
             )}
 
+            {isSign && (
+              <label className="holes-toggle">
+                <input
+                  type="checkbox"
+                  checked={state.holes}
+                  disabled={busy}
+                  onChange={(e) => dispatch({ type: 'SET_HOLES', holes: e.target.checked })}
+                />
+                <span className="holes-label">corner hanging holes</span>
+                <span className="holes-sub">4 mm dia · one per plaque corner · punch through all layers</span>
+              </label>
+            )}
+
             <SizeSlider
+              product={state.product}
+              lengthLabel={spec.lengthLabel}
               lengthMm={state.lengthMm}
               min={spec.min}
               max={spec.max}
@@ -538,17 +739,6 @@ export default function App() {
               disabled={busy}
               onChange={(mm) => dispatch({ type: 'SET_LENGTH', lengthMm: mm })}
             />
-          </section>
-        )}
-
-        {/* ── 03 BUILD ─────────────────────────────────────────────── */}
-        {analyze && phase !== 'pickingBackground' && (
-          <section className="step reveal">
-            <div className="step-head">
-              <span className="step-no">03</span>
-              <h2 className="step-title">BUILD &amp; OUTPUT</h2>
-              <span className="step-rule" aria-hidden="true" />
-            </div>
 
             {phase === 'generating' ? (
               <BuildProgress onCancel={handleCancelBuild} />
@@ -558,8 +748,8 @@ export default function App() {
                   {state.result ? '⟴ RE-PRESS THE PLATE' : '⟴ PRESS THE PLATE'}
                 </button>
                 <span className="build-cta-meta">
-                  {groupCount} filament{groupCount === 1 ? '' : 's'} · {state.product}
-                  {dims ? ` · ${dims.w.toFixed(0)} × ${dims.h.toFixed(0)} mm` : ''}
+                  {groupCount} filament{groupCount === 1 ? '' : 's'} · {spec.label}
+                  {dims ? ` · ${dims.w.toFixed(0)} × ${dims.h.toFixed(0)} mm${lugSuffix}` : ''}
                 </span>
                 {groupCount < 2 && (
                   <span className="build-cta-warn">
@@ -585,7 +775,8 @@ export default function App() {
                 <ResultPanel
                   result={state.result}
                   stale={stale}
-                  product={builtRequest?.product ?? state.product}
+                  product={builtProduct}
+                  productLabel={PRODUCT_SPECS[builtProduct].label}
                   builtBase={builtBase}
                   builtGroups={builtRequest?.groups ?? []}
                   onAddBase={handleAddBase}
@@ -609,7 +800,11 @@ export default function App() {
 
       <footer className="colophon">
         <span>PLATEPRESS · bench tool</span>
-        <span>front face down · textured plate · no supports</span>
+        <span>
+          {state.product === 'tray'
+            ? 'floor down · art faces up · no supports'
+            : 'front face down · textured plate · no supports'}
+        </span>
       </footer>
     </div>
   );

@@ -89,9 +89,12 @@ analyze on it. Multipart form. Fields:
   the remaining area.
 
 Response 200: exactly the analyze response (imageId, clusters,
-suggestedGroups, thumbnail, background with `applied: false`). The session
-then flows into `/api/generate` with `product: "sign"` and `base` = the same
-shape. The artwork stem for the download filename is slugified from `text`
+suggestedGroups, thumbnail, background with `applied: false`). One
+difference from analyze: `suggestedGroups` leaves the Outline group EMPTY
+and spreads all clusters over the color slots — the plaque prints in the
+Outline slot, so a cluster defaulted there (e.g. dark text) would print in
+the plaque's filament and vanish into it. The session then flows into
+`/api/generate` with `product: "sign"` and `base` = the same shape. The artwork stem for the download filename is slugified from `text`
 (e.g. `staff-picks-sign.3mf`).
 
 ## POST /api/generate
@@ -128,6 +131,9 @@ Length semantics by product:
   a 5 mm margin. A base is mandatory.
 `base` is optional and defaults to `"none"` (only valid where the product
 allows it). Every cluster id from analyze must appear in exactly one group.
+The Outline group (index 0) may be EMPTY when a base is present — the base
+itself gives the Outline part its geometry. Without a base it must hold at
+least one cluster (400 otherwise).
 Synchronous; typically 2–10 s. Frontend shows a progress state with a
 CANCEL button (client-side abort — the server discards the orphaned result).
 The server abandons generations after **90 s** and returns 504 with an
