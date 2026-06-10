@@ -65,26 +65,69 @@ opens the same picker (pre-filled) and re-analyzes via `imageId`.
 - Errors: 400 if not a PNG, no alpha channel, fully transparent, or no
   transparent pixels (background not removed).
 
+## POST /api/compose  (sign only)
+Builds the sign artwork in-app — text (+ optional logo) rendered onto a
+transparent canvas shaped for the chosen plaque — then runs the normal
+analyze on it. Multipart form. Fields:
+- `text` — required. 1–2 lines separated by `\n`, each line 1–24 chars after
+  trimming. 400 if empty / >2 lines / a line is too long.
+- `font` — `"archivo"` | `"nunito"` | `"zilla"` (default `"archivo"`).
+  Bundled OFL fonts: Archivo Black (display sans), Nunito ExtraBold
+  (rounded sans), Zilla Slab Bold (slab serif).
+- `shape` — `"rect"` | `"pill"` | `"pennant"` (default `"rect"`). Drives the
+  canvas aspect so the composition fills the plaque: rect/pill height =
+  37.5% of width, pennant = 33% (its pointed end is kept clear of art).
+- `text_color` — hex without `#` (default `111111`). Cosmetic only: it sets
+  the cluster color for grouping/preview; the printed color is whatever
+  filament the slot maps to.
+- `logo` — optional PNG. Must have transparency, or an auto-removable
+  uniform background (same edge-connected removal as analyze). 400 with an
+  actionable `detail` if the background can't be determined — there is no
+  pick-loop for logos.
+- `logo_placement` — `"left"` | `"right"` | `"above"` (stacked, centered).
+  Required when `logo` is sent, ignored otherwise. Text auto-sizes to fill
+  the remaining area.
+
+Response 200: exactly the analyze response (imageId, clusters,
+suggestedGroups, thumbnail, background with `applied: false`). The session
+then flows into `/api/generate` with `product: "sign"` and `base` = the same
+shape. The artwork stem for the download filename is slugified from `text`
+(e.g. `staff-picks-sign.3mf`).
+
 ## POST /api/generate
 JSON body:
 ```json
 {
   "imageId": "uuid",
-  "product": "bookmark",          // "bookmark" | "coaster"
+  "product": "bookmark",          // "bookmark" | "coaster" | "keychain" |
+                                  // "bagtag" | "sign" | "tray"
   "length_mm": 240,               // see length semantics below
-  "base": "none",                 // "none" | "disc" | "square" — coaster only;
-                                  // 400 if non-none with product=bookmark
+  "base": "none",                 // footprint shape; allowed values depend on
+                                  // the product (see Product facts) — 400 on
+                                  // a shape the product doesn't support
+  "holes": false,                 // sign only: corner hanging holes (4 mm dia,
+                                  // one per plaque corner). 400 if true on
+                                  // any other product
   "groups": [                     // 2-4 groups; index 0 MUST be the outline/backing
     { "name": "Outline", "clusterIds": [0], "display": [10, 10, 10] },
     { "name": "Color 1", "clusterIds": [2, 4], "display": [200, 95, 60] }
   ]
 }
 ```
-Length semantics: with `base: "none"`, `length_mm` is the longest side of the
-artwork. With a base, `length_mm` is the BASE size (disc diameter / square
-side) and the artwork auto-scales to fit inside a fixed 3 mm rim margin.
-`base` is optional and defaults to `"none"`.
-Every cluster id from analyze must appear in exactly one group.
+Length semantics by product:
+- bookmark, coaster with `base: "none"` — longest side of the artwork.
+- coaster with a base — the BASE size (disc diameter / square side); artwork
+  auto-scales to fit inside a 3 mm rim margin.
+- keychain, bagtag — the base size (disc diameter / square side), excluding
+  the hanger lug, which extends beyond it. The hole punches through all
+  layers. A base is mandatory (`"none"` is a 400).
+- sign — the plaque WIDTH; height follows the shape aspect (see compose).
+  Artwork fits inside a 10 mm margin (clears the optional corner holes).
+- tray — the OUTER footprint (disc diameter / octagon across-flats, max 250
+  to fit the 256 mm plate). Art inlays into the floor inside the walls with
+  a 5 mm margin. A base is mandatory.
+`base` is optional and defaults to `"none"` (only valid where the product
+allows it). Every cluster id from analyze must appear in exactly one group.
 Synchronous; typically 2–10 s. Frontend shows a progress state with a
 CANCEL button (client-side abort — the server discards the orphaned result).
 The server abandons generations after **90 s** and returns 504 with an
@@ -114,7 +157,9 @@ Response 200:
                                     // >1 without a base => model prints as
                                     // separate loose pieces; UI should surface
                                     // this prominently (and suggest a base for
-                                    // coasters). With a base it is always 1.
+                                    // coasters). With a base it is always 1
+                                    // (so always 1 for keychain/bagtag/sign/
+                                    // tray, whose bases are mandatory).
                                     // The islands message is NOT duplicated in
                                     // warnings - the UI owns that messaging.
   "warnings": ["2 tiny Color 1 detail(s) are too small to print and will show in the outline/backing color instead"],
@@ -130,7 +175,11 @@ Response 200:
 - `svg`: layered true-scale preview (mm viewBox), render order Outline → colors,
   displayed in artwork orientation (NOT mirrored — mirroring happens only inside
   the 3MF). Render inline. When a base is requested, the base shape is included
-  as the bottom layer (Outline color) and `dims` reflect the base size.
+  as the bottom layer (Outline color) and `dims` reflect the base size (for the
+  keychain/bagtag the lug + hole are part of that bottom layer; for the tray the
+  wall ring is).
+- `dims.z_mm` is the slab thickness — except the tray, where it is floor + wall
+  (3.0 + 13.0 = 16.0).
 - `parts` are in 3MF part order — that's the order Bambu maps filaments
   (slot 1 = Outline/black backing).
 
@@ -140,8 +189,21 @@ Content-Disposition attachment, filename `<artwork-stem>-<product>.3mf`,
 e.g. `blacksheep-coaster.3mf`).
 
 ## Product facts (for UI copy)
-- Bookmark: 1.2 mm total, colors inlaid 0.6 mm in the front face. Default length 240 mm (max 250).
-- Coaster: 4.3 mm total, colors inlaid 1.0 mm flush at the front face. Default length 95 mm.
-- Both print front-face-down on a textured plate, no supports, 0.2 mm layers.
-- Bambu AMS has 4 slots → max 4 groups (Outline + 3 colors).
+Single source of truth: `backend/pipeline/products.py`. UI mirror: `PRODUCT_SPECS` in App.tsx.
+
+| product  | inlay / total mm | length_mm min–max (default) | bases                  | extras |
+|----------|------------------|-----------------------------|------------------------|--------|
+| bookmark | 0.6 / 1.2        | 80–250 (150)                | none                   | — |
+| coaster  | 1.0 / 4.3        | 60–150 (95)                 | none, disc, square     | — |
+| keychain | 0.8 / 2.4        | 35–60 (45)                  | disc, square (required)| lug + 5 mm ring hole |
+| bagtag   | 0.8 / 2.4        | 50–90 (70)                  | disc, square (required)| lug + 14×4 mm strap slot |
+| sign     | 0.8 / 3.0        | 100–220 (160)               | rect, pill, pennant (required) | in-app compose; optional corner holes |
+| tray     | 0.8 / 3.0 floor  | 150–250 (220)               | disc, octagon (required)| 13 mm walls (2.5 mm thick), art faces UP |
+
+- Everything except the tray prints front-face-down on a textured plate (art
+  mirrored in X inside the 3MF). The tray prints floor-down with the art
+  inlaid face-UP into the floor interior — NOT mirrored.
+- No supports, 0.2 mm layers, 0.4 mm nozzle.
+- Bambu AMS has 4 slots → max 4 groups (Outline + 3 colors). The tray wall and
+  the keychain/bagtag/sign base print in the Outline slot.
 - Filament assignment in Bambu Studio follows part order: slot order shown in `parts`.
