@@ -13,26 +13,38 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import compose_api
 from pipeline import (palette, trace as trace_mod, build3mf, metrics, svggen,
-                      base as base_mod)
+                      base as base_mod, products)
 
 TTL_S = 3600
 MAX_UPLOAD = 20 * 1024 * 1024
 GEN_TIMEOUT_S = 90
 _gen_pool = ThreadPoolExecutor(max_workers=2)
 
-app = FastAPI(title="png-to-3mf")
+app = FastAPI(title="2DIN3D")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 
 _images = {}  # imageId -> {ts, rgba, alpha, clusters}
 _jobs = {}    # jobId -> {ts, data, product}
 
+# /api/compose (sign text+logo) shares the image session store
+app.include_router(compose_api.make_router(_images))
+
+
+# beyond the TTL, cap entry count: each image session can hold raw PNG (20 MB)
+# + rgba/alpha arrays (~13 MB at the decode cap), so an unbounded store OOMs
+# small deploy instances long before the hour is up
+MAX_STORE = 64
+
 
 def _prune(store):
     cutoff = time.time() - TTL_S
     for k in [k for k, v in store.items() if v["ts"] < cutoff]:
         del store[k]
+    while len(store) > MAX_STORE:
+        del store[min(store, key=lambda k: store[k]["ts"])]
 
 
 class Group(BaseModel):
@@ -43,9 +55,12 @@ class Group(BaseModel):
 
 class GenerateReq(BaseModel):
     imageId: str
-    product: Literal["bookmark", "coaster"]
+    product: Literal["bookmark", "coaster", "keychain", "bagtag", "sign",
+                     "tray"]
     length_mm: float = Field(gt=10, le=250)
-    base: Literal["none", "disc", "square"] = "none"
+    base: Literal["none", "disc", "square", "octagon", "rect", "pill",
+                  "pennant"] = "none"
+    holes: bool = False
     groups: List[Group] = Field(min_length=2, max_length=4)
 
 
@@ -151,20 +166,44 @@ def generate(req: GenerateReq):
     if sorted(used) != sorted(have):
         raise HTTPException(400, "Every color cluster must be assigned to "
                                  "exactly one group.")
-    if not req.groups[0].clusterIds:
+    # With a base the Outline part's geometry IS the base (base - colors), so
+    # an empty Outline group is fine - required, even, for a dark-text-only
+    # sign, where pinning the lone cluster to Outline would make the text
+    # print in the plaque's filament and vanish.
+    if req.base == "none" and not req.groups[0].clusterIds:
         raise HTTPException(400, "The Outline group needs at least one color.")
-    if req.base != "none" and req.product != "coaster":
-        raise HTTPException(400, "Base shapes are only available for coasters.")
-    groups = [g.model_dump() for g in req.groups if g.clusterIds]
+    spec = products.PRODUCTS[req.product]
+    if req.base not in spec["bases"]:
+        allowed = ", ".join(spec["bases"])
+        if req.base == "none":
+            raise HTTPException(
+                400, f"A {req.product} needs a base shape - "
+                     f"choose one of: {allowed}.")
+        raise HTTPException(
+            400, f"'{req.base}' is not a {req.product} base - "
+                 f"choose one of: {allowed}.")
+    if req.holes and not spec.get("corner_holes"):
+        raise HTTPException(400, "Corner holes are only available for signs.")
+    if not (spec["min_mm"] <= req.length_mm <= spec["max_mm"]):
+        raise HTTPException(
+            400, f"length_mm for a {req.product} must be between "
+                 f"{spec['min_mm']} and {spec['max_mm']} mm.")
+    # drop empty COLOR groups (slot numbering comes from request order), but
+    # keep Outline even when empty: trace treats groups[0] as the outline and
+    # the build/SVG key on the 'Outline' name
+    groups = [g.model_dump() for i, g in enumerate(req.groups)
+              if i == 0 or g.clusterIds]
 
     # hard time cap: the pipeline is bounded by the 1600 px decode cap, but a
     # pathological input must not hold a request thread forever. The worker
-    # thread itself can't be killed - on timeout it finishes in the
-    # background and its result is discarded.
-    future = _gen_pool.submit(_run_pipeline, req, img, groups)
+    # thread can't be killed, so it also gets the deadline and bails
+    # cooperatively between stages - with only 2 pool workers, an orphaned
+    # run burning minutes of CPU degrades every other request.
+    deadline = time.time() + GEN_TIMEOUT_S
+    future = _gen_pool.submit(_run_pipeline, req, img, groups, deadline)
     try:
         payload, data = future.result(timeout=GEN_TIMEOUT_S)
-    except FuturesTimeout:
+    except (FuturesTimeout, TimeoutError):
         raise HTTPException(
             504, f"Generation took longer than {GEN_TIMEOUT_S} s and was "
                  f"abandoned - try a smaller size or simpler artwork.")
@@ -175,15 +214,27 @@ def generate(req: GenerateReq):
     return {"jobId": job_id, **payload}
 
 
-def _run_pipeline(req, img, groups):
-    """The CPU-heavy part of generate; runs in _gen_pool under GEN_TIMEOUT_S."""
-    mm = base_mod.art_scale(req.base, img["alpha"], req.length_mm)
+def _run_pipeline(req, img, groups, deadline=None):
+    """The CPU-heavy part of generate; runs in _gen_pool under GEN_TIMEOUT_S.
+
+    deadline: cooperative cap, checked between stages (and inside trace's
+    recovery loop) - past it the caller has already 504'd, so raising
+    TimeoutError just stops the orphaned burn."""
+    def check_deadline():
+        if deadline is not None and time.time() > deadline:
+            raise TimeoutError("generation deadline exceeded")
+
+    mm = base_mod.art_scale(req.base, img["alpha"], req.length_mm,
+                            product=req.product)
     traced = trace_mod.trace(img["rgba"], img["alpha"], groups,
-                             img["clusters"], mm_per_px=mm)
-    base_poly = base_mod.make_base(req.base, img["alpha"], mm, req.length_mm)
+                             img["clusters"], mm_per_px=mm, deadline=deadline)
+    check_deadline()
+    base_poly = base_mod.make_base(req.base, img["alpha"], mm, req.length_mm,
+                                   product=req.product, holes=req.holes)
     data, parts, manifold, build_warnings = build3mf.build(
-        traced, req.product, f"{req.product} from png-to-3mf",
+        traced, req.product, f"{req.product} from 2DIN3D",
         base_poly=base_poly)
+    check_deadline()
 
     displays = {g["name"]: g["display"] for g in groups}
     fid = metrics.fidelity(traced)
@@ -197,13 +248,16 @@ def _run_pipeline(req, img, groups):
         dims_x, dims_y = (bx1 - bx0) * mm, (by1 - by0) * mm
     else:
         dims_x, dims_y = traced["W"] * mm, traced["H"] * mm
-    p = build3mf.PRODUCTS[req.product]
+    spec = products.PRODUCTS[req.product]
+    z_mm = spec["t_total"] + (spec["wall"]["h"] if "wall" in spec else 0.0)
     by_name = {pt["name"]: pt for pt in parts}
     return {
-        "svg": svggen.render_svg(traced, displays, base_poly=base_poly),
+        "svg": svggen.render_svg(
+            traced, displays, base_poly=base_poly,
+            wall_poly=base_mod.wall_ring(base_poly, mm, req.product)),
         "dims": {"x_mm": round(dims_x, 1),
                  "y_mm": round(dims_y, 1),
-                 "z_mm": p["t_total"]},
+                 "z_mm": z_mm},
         "parts": [{"name": n, "display": displays[n],
                    "area_mm2": by_name[n]["area_mm2"],
                    "shells": by_name[n]["shells"]}

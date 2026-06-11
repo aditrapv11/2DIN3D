@@ -36,13 +36,19 @@ def load(path):
     return parts
 
 
-def draw(ax, parts, elev, azim, front_only=False):
+def draw(ax, parts, elev, azim, face=None):
     for i, p in enumerate(parts):
         v, t = p['verts'], p['tris']
-        if front_only:
+        if face == 'bottom':
             # keep triangles whose vertices all sit on the front face plane
             zmin = v[:, 2].min()
             keep = (np.abs(v[t][:, :, 2] - zmin) < 1e-6).all(axis=1)
+            t = t[keep]
+        elif face == 'top':
+            # per-part top plane: shows face-up inlays (tray floor) AND the
+            # wall ring, which tops out higher than the color parts
+            zmax = v[:, 2].max()
+            keep = (np.abs(v[t][:, :, 2] - zmax) < 1e-6).all(axis=1)
             t = t[keep]
         ax.add_collection3d(Poly3DCollection(
             v[t], facecolor=FALLBACK[i % len(FALLBACK)],
@@ -58,14 +64,20 @@ def draw(ax, parts, elev, azim, front_only=False):
 
 
 def main():
-    src = Path(sys.argv[1])
-    out = Path(sys.argv[2]) if len(sys.argv) > 2 else src.with_suffix('.png')
+    top = '--top' in sys.argv  # face-up products (tray): art is on TOP
+    args = [a for a in sys.argv[1:] if not a.startswith('-')]
+    src = Path(args[0])
+    out = Path(args[1]) if len(args) > 1 else src.with_suffix('.png')
     parts = load(src)
     fig = plt.figure(figsize=(12, 7), facecolor='#f5f2ec')
     ax1 = fig.add_subplot(1, 2, 1, projection='3d', facecolor='#f5f2ec')
-    # front face from below: x flips visually -> art reads as printed
-    draw(ax1, parts, elev=-90, azim=90, front_only=True)
-    ax1.set_title('front face (as printed, un-mirrored)', fontsize=10)
+    if top:
+        draw(ax1, parts, elev=90, azim=-90, face='top')
+        ax1.set_title('top face (art up, as seen in use)', fontsize=10)
+    else:
+        # front face from below: x flips visually -> art reads as printed
+        draw(ax1, parts, elev=-90, azim=90, face='bottom')
+        ax1.set_title('front face (as printed, un-mirrored)', fontsize=10)
     ax2 = fig.add_subplot(1, 2, 2, projection='3d', facecolor='#f5f2ec')
     draw(ax2, parts, elev=35, azim=-60)
     ax2.set_title('oblique (back/slab up)', fontsize=10)

@@ -20,8 +20,11 @@ def _hex(rgb):
     return f'#{r:02x}{g:02x}{b:02x}'
 
 
-def render_svg(traced, displays, base_poly=None):
-    """displays: {group name -> [r, g, b]}; base painted in the Outline color."""
+def render_svg(traced, displays, base_poly=None, wall_poly=None):
+    """displays: {group name -> [r, g, b]}; base painted in the Outline color.
+    wall_poly (tray): the wall ring footprint, painted LAST - the wall sits on
+    top of the floor and covers anything under it - with a lightened stroke so
+    its inner face reads against the same-colored floor."""
     MM, W, H = traced['MM'], traced['W'], traced['H']
     if base_poly is not None:
         x0, y0, x1, y1 = base_poly.bounds
@@ -39,5 +42,15 @@ def render_svg(traced, displays, base_poly=None):
         for poly in traced['regions'][name].geoms:
             out.append(f'<path d="{_path_d(poly, MM)}" fill="{fill}" '
                        f'fill-rule="evenodd"/>')
+    if wall_poly is not None:
+        r, g, b = displays['Outline']
+        edge = _hex([int(c + (255 - c) * 0.45) for c in (r, g, b)])
+        geoms = (wall_poly.geoms if wall_poly.geom_type == 'MultiPolygon'
+                 else [wall_poly])
+        for poly in geoms:
+            out.append(f'<path d="{_path_d(poly, MM)}" '
+                       f'fill="{_hex(displays["Outline"])}" '
+                       f'fill-rule="evenodd" stroke="{edge}" '
+                       f'stroke-width="0.6"/>')
     out.append('</svg>')
     return ''.join(out)

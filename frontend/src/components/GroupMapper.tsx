@@ -133,7 +133,10 @@ export default function GroupMapper({ clusters, slots, disabled, onMove }: Props
                     tabIndex={disabled ? -1 : 0}
                     className={`chip${selected === c.id ? ' is-selected' : ''}`}
                     style={{ background: rgbCss(c.rgb) }}
-                    title={`cluster ${c.id} · ${pct(c.share)}`}
+                    title={`cluster ${c.id} · ${pct(c.share)} — drag to another slot`}
+                    draggable={!disabled}
+                    onDragStart={(e) => handleDragStart(c.id, e)}
+                    onDragEnd={() => setSelected(null)}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleClusterClick(c.id);
