@@ -32,9 +32,15 @@ LUG_OVERLAP_FRAC = 1.0 / 3.0
 
 
 def enclosing_circle(alpha):
-    """Minimum enclosing circle of the opaque pixels: ((cx, cy), r) in px."""
-    ys, xs = np.where(alpha)
-    pts = np.column_stack([xs, ys]).astype(np.float32)
+    """Minimum enclosing circle of the opaque pixels: ((cx, cy), r) in px.
+
+    Computed from the outer contour points only - the circle is determined by
+    the convex hull, which lies on the outer boundary. Feeding every opaque
+    pixel to minEnclosingCircle costs 20+ s on a mostly-solid 1 Mpx logo
+    (the python-keychain timeout); contours make it milliseconds."""
+    cnts, _ = cv2.findContours(alpha.astype(np.uint8), cv2.RETR_EXTERNAL,
+                               cv2.CHAIN_APPROX_SIMPLE)
+    pts = np.vstack([c[:, 0, :] for c in cnts]).astype(np.float32)
     (cx, cy), r = cv2.minEnclosingCircle(pts)
     return (float(cx), float(cy)), float(r)
 
