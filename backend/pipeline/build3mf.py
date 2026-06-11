@@ -255,7 +255,7 @@ def build(traced, product, title, base_poly=None):
              '<model unit="millimeter" xml:lang="en-US" '
              'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
              f' <metadata name="Title">{title}</metadata>',
-             ' <metadata name="Designer">png-to-3mf</metadata>',
+             ' <metadata name="Designer">2DIN3D</metadata>',
              ' <resources>']
     oid = 2
     items = []

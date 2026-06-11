@@ -1,7 +1,8 @@
-# png-to-3mf
+# 2DIN3D
 
-Browser app that turns a PNG illustration (transparent background) into a
-multi-color, print-ready 3MF for a Bambu Lab P1S with AMS (4 filament slots).
+2D in 3D — browser app (wordmark: PLATEPRESS) that turns a PNG illustration
+(transparent background) into a multi-color, print-ready 3MF for a Bambu Lab
+P1S with AMS (4 filament slots). Formerly `png-to-3mf`.
 Six products (see the table in `CONTRACT.md`; registry in
 `backend/pipeline/products.py`):
 - **bookmark** — 1.2 mm, validated with the mullet fish

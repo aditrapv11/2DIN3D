@@ -22,7 +22,7 @@ MAX_UPLOAD = 20 * 1024 * 1024
 GEN_TIMEOUT_S = 90
 _gen_pool = ThreadPoolExecutor(max_workers=2)
 
-app = FastAPI(title="png-to-3mf")
+app = FastAPI(title="2DIN3D")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -232,7 +232,7 @@ def _run_pipeline(req, img, groups, deadline=None):
     base_poly = base_mod.make_base(req.base, img["alpha"], mm, req.length_mm,
                                    product=req.product, holes=req.holes)
     data, parts, manifold, build_warnings = build3mf.build(
-        traced, req.product, f"{req.product} from png-to-3mf",
+        traced, req.product, f"{req.product} from 2DIN3D",
         base_poly=base_poly)
     check_deadline()
 
