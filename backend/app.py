@@ -33,10 +33,18 @@ _jobs = {}    # jobId -> {ts, data, product}
 app.include_router(compose_api.make_router(_images))
 
 
+# beyond the TTL, cap entry count: each image session can hold raw PNG (20 MB)
+# + rgba/alpha arrays (~13 MB at the decode cap), so an unbounded store OOMs
+# small deploy instances long before the hour is up
+MAX_STORE = 64
+
+
 def _prune(store):
     cutoff = time.time() - TTL_S
     for k in [k for k, v in store.items() if v["ts"] < cutoff]:
         del store[k]
+    while len(store) > MAX_STORE:
+        del store[min(store, key=lambda k: store[k]["ts"])]
 
 
 class Group(BaseModel):
@@ -188,12 +196,14 @@ def generate(req: GenerateReq):
 
     # hard time cap: the pipeline is bounded by the 1600 px decode cap, but a
     # pathological input must not hold a request thread forever. The worker
-    # thread itself can't be killed - on timeout it finishes in the
-    # background and its result is discarded.
-    future = _gen_pool.submit(_run_pipeline, req, img, groups)
+    # thread can't be killed, so it also gets the deadline and bails
+    # cooperatively between stages - with only 2 pool workers, an orphaned
+    # run burning minutes of CPU degrades every other request.
+    deadline = time.time() + GEN_TIMEOUT_S
+    future = _gen_pool.submit(_run_pipeline, req, img, groups, deadline)
     try:
         payload, data = future.result(timeout=GEN_TIMEOUT_S)
-    except FuturesTimeout:
+    except (FuturesTimeout, TimeoutError):
         raise HTTPException(
             504, f"Generation took longer than {GEN_TIMEOUT_S} s and was "
                  f"abandoned - try a smaller size or simpler artwork.")
@@ -204,17 +214,27 @@ def generate(req: GenerateReq):
     return {"jobId": job_id, **payload}
 
 
-def _run_pipeline(req, img, groups):
-    """The CPU-heavy part of generate; runs in _gen_pool under GEN_TIMEOUT_S."""
+def _run_pipeline(req, img, groups, deadline=None):
+    """The CPU-heavy part of generate; runs in _gen_pool under GEN_TIMEOUT_S.
+
+    deadline: cooperative cap, checked between stages (and inside trace's
+    recovery loop) - past it the caller has already 504'd, so raising
+    TimeoutError just stops the orphaned burn."""
+    def check_deadline():
+        if deadline is not None and time.time() > deadline:
+            raise TimeoutError("generation deadline exceeded")
+
     mm = base_mod.art_scale(req.base, img["alpha"], req.length_mm,
                             product=req.product)
     traced = trace_mod.trace(img["rgba"], img["alpha"], groups,
-                             img["clusters"], mm_per_px=mm)
+                             img["clusters"], mm_per_px=mm, deadline=deadline)
+    check_deadline()
     base_poly = base_mod.make_base(req.base, img["alpha"], mm, req.length_mm,
                                    product=req.product, holes=req.holes)
     data, parts, manifold, build_warnings = build3mf.build(
         traced, req.product, f"{req.product} from png-to-3mf",
         base_poly=base_poly)
+    check_deadline()
 
     displays = {g["name"]: g["display"] for g in groups}
     fid = metrics.fidelity(traced)

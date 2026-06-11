@@ -112,6 +112,9 @@ def make_router(images_store):
         cutoff = time.time() - TTL_S
         for k in [k for k, v in images_store.items() if v["ts"] < cutoff]:
             del images_store[k]
+        while len(images_store) > 64:  # mirror app.py's MAX_STORE cap
+            del images_store[min(images_store,
+                                 key=lambda k: images_store[k]["ts"])]
 
         lines = [ln.strip() for ln in text.split("\n")]
         if len(lines) > 2:

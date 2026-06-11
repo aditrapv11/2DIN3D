@@ -41,7 +41,9 @@ def enclosing_circle(alpha):
     cnts, _ = cv2.findContours(alpha.astype(np.uint8), cv2.RETR_EXTERNAL,
                                cv2.CHAIN_APPROX_SIMPLE)
     pts = np.vstack([c[:, 0, :] for c in cnts]).astype(np.float32)
-    (cx, cy), r = cv2.minEnclosingCircle(pts)
+    # minEnclosingCircle degrades with point count; the hull (tens of points)
+    # determines the circle and is bit-identical
+    (cx, cy), r = cv2.minEnclosingCircle(cv2.convexHull(pts))
     return (float(cx), float(cy)), float(r)
 
 

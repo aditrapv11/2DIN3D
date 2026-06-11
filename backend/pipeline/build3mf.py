@@ -97,8 +97,11 @@ def _extrude(mp, z0, z1, to_mm, warnings):
         if len(idx) // 3 != want:
             warnings.append(f'cap shortfall: {len(idx)//3} vs {want} tris '
                             f'near ({flat[0][0]:.1f},{flat[0][1]:.1f})')
+        # python floats for the mesher: round() on np.float64 scalars is ~8x
+        # slower, and Mesh.v rounds every cap vertex
+        flat_py = flat.tolist()
         for i in range(0, len(idx), 3):
-            a, b, c = (flat[idx[i]], flat[idx[i + 1]], flat[idx[i + 2]])
+            a, b, c = (flat_py[idx[i]], flat_py[idx[i + 1]], flat_py[idx[i + 2]])
             ccw = (b[0]-a[0])*(c[1]-a[1]) - (c[0]-a[0])*(b[1]-a[1]) > 0
             pa, pb, pc = ((tuple(a), tuple(b), tuple(c)) if ccw
                           else (tuple(a), tuple(c), tuple(b)))

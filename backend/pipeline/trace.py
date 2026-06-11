@@ -3,9 +3,12 @@
 Core invariant: black/Outline = silhouette - colors, never traced independently,
 so the regions tile the silhouette exactly by construction.
 """
+import time
+
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw
+from shapely import affinity
 from shapely.geometry import Polygon, MultiPolygon
 from shapely.ops import unary_union
 
@@ -59,18 +62,32 @@ def mask_to_multipoly(mask, simplify_px=1.0, min_area_px=25, min_hole_px=12):
             continue  # hole, handled with parent
         if len(cnt) < 3 or cv2.contourArea(cnt) < min_area_px * SS * SS:
             continue
-        ext = cnt[:, 0, :].astype(float) / SS
+
+        def dp(c):
+            # decimate per ring in pixel space (approxPolyDP is ~40x cheaper
+            # than the GEOS TopologyPreservingSimplifier this replaces, on
+            # CHAIN_APPROX_NONE contours). 0.2 source px, slightly finer than
+            # the old simplify(0.3): DP measures error differently and 0.3
+            # nudged the hand-palette mullet smoothness past its 2% gate.
+            # The buffer(0) below still repairs any ring crossing the
+            # per-ring decimation could introduce.
+            return cv2.approxPolyDP(c, 0.2 * SS, True)[:, 0, :].astype(float) / SS
+
+        ext = dp(cnt)
+        if len(ext) < 3:
+            continue
         holes = []
         j = hier[i][2]
         while j != -1:
             hc = contours[j]
             if len(hc) >= 3 and cv2.contourArea(hc) >= min_hole_px * SS * SS:
-                holes.append(hc[:, 0, :].astype(float) / SS)
+                h = dp(hc)
+                if len(h) >= 3:
+                    holes.append(h)
             j = hier[j][0]
         p = Polygon(ext, holes)
         if not p.is_valid:
             p = p.buffer(0)
-        p = p.simplify(0.3)
         for g in ([p] if p.geom_type == 'Polygon' else p.geoms):
             polys.append(smooth_poly(g))
     u = unary_union(polys).simplify(simplify_px)
@@ -120,14 +137,23 @@ def classify(rgba, alpha, groups, clusters):
     return label
 
 
-def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
+def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None,
+          deadline=None):
     """Run the full trace. groups[0] must be the Outline group.
 
     Scale comes from mm_per_px if given (base-shape flows compute it from the
     base size and rim margin), else from target_len_mm / longest side.
     Returns dict with regions {group name -> MultiPolygon}, part order, sil,
     MM (mm per px), W, H, label map, and warnings.
+
+    deadline (time.time() epoch): cooperative cap — the worker thread can't be
+    killed, so the loops below check it and bail with TimeoutError instead of
+    burning CPU for minutes on a result the server already discarded.
     """
+    def check_deadline():
+        if deadline is not None and time.time() > deadline:
+            raise TimeoutError('generation deadline exceeded')
+
     H, W = alpha.shape
     MM = mm_per_px if mm_per_px is not None else target_len_mm / max(W, H)
     warnings = []
@@ -145,6 +171,7 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
     regions = {}
     carved = []
     for ci in carve_order:
+        check_deadline()
         name = groups[ci]['name']
         r = mask_to_multipoly(label == ci, simplify_px=0.15,
                               min_area_px=16, min_hole_px=8)
@@ -163,9 +190,11 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
     half_line_px = HALF_LINE_MM / MM
     drops = {}
     for name in color_names:
+        # cheap area test first: only sub-0.5 mm2 fragments can drop, so the
+        # expensive negative buffer runs on those alone
         keep = [p for p in regions[name].geoms
-                if not (p.buffer(-half_line_px).is_empty
-                        and p.area * MM * MM < 0.5)]
+                if not (p.area * MM * MM < 0.5
+                        and p.buffer(-half_line_px).is_empty)]
         dropped = len(regions[name].geoms) - len(keep)
         if dropped:
             drops[name] = dropped
@@ -194,18 +223,30 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
     for i in range(1, ncc):
         if stats[i, 4] * MM * MM < 1.0:
             continue
+        check_deadline()
         cluster = cc == i
-        pocket = mask_to_multipoly(cluster, simplify_px=0.15,
+        # trace only the component's bbox (+pad for the blur halo), not the
+        # full frame: mask_to_multipoly rasterizes at SSx, so a full-frame
+        # call costs ~100 ms PER POCKET at the decode cap (busy badges have
+        # 100+ pockets); the cropped trace is identical after translation
+        pad = 4
+        bx, by, bw, bh = (int(stats[i, 0]), int(stats[i, 1]),
+                          int(stats[i, 2]), int(stats[i, 3]))
+        x0, y0 = max(0, bx - pad), max(0, by - pad)
+        x1, y1 = min(W, bx + bw + pad), min(H, by + bh + pad)
+        sub = cluster[y0:y1, x0:x1]
+        pocket = mask_to_multipoly(sub, simplify_px=0.15,
                                    min_area_px=8, min_hole_px=8)
         if pocket.is_empty:
             # thin shapes melt under the supersample blur; trace raw, then grow
             # +0.5px: a contour through 1px-wide pixel centers encloses ~no area
-            cnts, _ = cv2.findContours(cluster.astype(np.uint8) * 255,
+            cnts, _ = cv2.findContours(sub.astype(np.uint8) * 255,
                                        cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             raw = [Polygon([tuple(p) for p in c[:, 0, :].astype(float)])
                    for c in cnts if len(c) >= 3]
             raw = [p if p.is_valid else p.buffer(0) for p in raw]
             pocket = unary_union(raw).buffer(0.5, join_style='round').simplify(0.15)
+        pocket = affinity.translate(pocket, xoff=x0, yoff=y0)
         pocket = pocket.intersection(sil)
         if pocket.is_empty:
             continue
@@ -226,7 +267,10 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None):
         recovered.setdefault(name, []).append(pocket.area * MM * MM)
         regions[name] = _as_mp(regions[name].union(pocket).buffer(0))
 
-    regions['Outline'] = compute_black()
+    # recovery changed nothing in the common case - the recompute (it
+    # differences every color region out of the silhouette) is only needed
+    # when a pocket actually merged into a region
+    regions['Outline'] = compute_black() if recovered else black
 
     # non-actionable info, aggregated per group (these are good news)
     notes = [f'rescued {len(a)} small {name} detail(s) '
