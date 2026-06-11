@@ -134,6 +134,53 @@ def test_happy_path_response_shape():
     assert body["suggestedGroups"][0]["name"] == "Outline"
 
 
+def _opaque_busy_logo():
+    """Opaque PNG whose border can't be auto-cut: three full-bleed background
+    stripes, so no border color reaches the 0.5 auto-removal majority (red and
+    blue ~0.42 each); black disc as the actual art."""
+    import io
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (300, 300), (220, 40, 40))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 100, 300, 199], fill=(40, 180, 60))
+    d.rectangle([0, 200, 300, 300], fill=(50, 80, 220))
+    d.ellipse([110, 90, 190, 210], fill=(0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_logo_background_pick():
+    logo = _opaque_busy_logo()
+    # opaque + un-cuttable border -> the analyze-style needs-pick response
+    r = client.post("/api/compose",
+                    data={"text": "HI", "logo_placement": "left"},
+                    files={"logo": ("busy.png", logo, "image/png")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("needsBackgroundPick") is True, body
+    assert {"imageId", "thumbnail", "width_px", "height_px",
+            "suggestedBg"} <= set(body)
+    # explicit cut of one stripe -> composed, reported as a manual cut
+    r = client.post("/api/compose",
+                    data={"text": "HI", "logo_placement": "left",
+                          "logo_bg": "dc2828", "logo_bg_tol": "32"},
+                    files={"logo": ("busy.png", logo, "image/png")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "needsBackgroundPick" not in body
+    assert body["background"]["applied"] is True
+    assert body["background"]["color"] == [220, 40, 40]
+    assert body["background"]["auto"] is False
+    assert len(body["clusters"]) >= 2  # remaining stripes + disc survive
+    # bad explicit hex -> 400
+    r = client.post("/api/compose",
+                    data={"text": "HI", "logo_placement": "left",
+                          "logo_bg": "nope"},
+                    files={"logo": ("busy.png", logo, "image/png")})
+    assert r.status_code == 400 and "logo_bg" in r.json()["detail"]
+
+
 def test_cluster_roundtrip():
     rgba, alpha = palette.crop_to_content(
         compose.compose_sign("STAFF PICKS", "nunito", "pill", DARK))

@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import type { AnalyzeResponse, LogoPlacement, SignFont, SignShape } from '../api';
-import { composeSign } from '../api';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import type {
+  AnalyzeResponse,
+  AnalyzeResult,
+  BackgroundInfo,
+  LogoPlacement,
+  Rgb,
+  SignFont,
+  SignShape,
+} from '../api';
+import { composeSign, needsBackgroundPick } from '../api';
+import BackgroundPicker from './BackgroundPicker';
 
 interface Props {
   disabled: boolean;
@@ -103,6 +112,12 @@ export default function SignComposer({ disabled, onComposed }: Props) {
   const [textColor, setTextColor] = useState('#111111');
   const [logo, setLogo] = useState<File | null>(null);
   const [logoPlacement, setLogoPlacement] = useState<LogoPlacement>('left');
+  /** Explicit background cut applied to the current logo (hex no '#'). */
+  const [logoBg, setLogoBg] = useState<{ hex: string; tol: number } | null>(null);
+  /** Open background picker for the logo (mandatory pick or ADJUST). */
+  const [pick, setPick] = useState<{ initialBg: Rgb; initialTol: number } | null>(null);
+  /** What the last successful compose did to the logo's background. */
+  const [logoBgInfo, setLogoBgInfo] = useState<BackgroundInfo | null>(null);
   const [composing, setComposing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -122,6 +137,7 @@ export default function SignComposer({ disabled, onComposed }: Props) {
     color: string;
     logo: File | null;
     placement: LogoPlacement;
+    logoBg: { hex: string; tol: number } | null;
   } | null>(null);
   // Latest onComposed without making it a debounce trigger.
   const onComposedRef = useRef(onComposed);
@@ -135,18 +151,82 @@ export default function SignComposer({ disabled, onComposed }: Props) {
     .filter((l) => l !== '')
     .join('\n');
 
+  type ComposeRun = {
+    text: string;
+    font: SignFont;
+    shape: SignShape;
+    color: string;
+    logo: File | null;
+    placement: LogoPlacement;
+    logoBg: { hex: string; tol: number } | null;
+  };
+
+  /**
+   * One compose round-trip with the supersede pattern. Returns null when a
+   * newer run took over; rethrows API errors (callers decide where they
+   * surface — the composer error box or the background picker panel).
+   */
+  const runCompose = useCallback(async (params: ComposeRun): Promise<AnalyzeResult | null> => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setComposing(true);
+    setError(null);
+    try {
+      const data = await composeSign(
+        {
+          text: params.text,
+          font: params.font,
+          shape: params.shape,
+          textColor: params.color,
+          ...(params.logo !== null
+            ? {
+                logo: params.logo,
+                logoPlacement: params.placement,
+                ...(params.logoBg !== null
+                  ? { logoBg: params.logoBg.hex, logoBgTol: params.logoBg.tol }
+                  : {}),
+              }
+            : {}),
+        },
+        controller.signal,
+      );
+      return abortRef.current === controller ? data : null;
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setComposing(false);
+      }
+    }
+  }, []);
+
+  /** Shared success path: record the run, surface the analysis. */
+  const handleComposed = useCallback((params: ComposeRun, data: AnalyzeResponse) => {
+    lastComposedRef.current = params;
+    setLogoBgInfo(params.logo !== null ? data.background : null);
+    onComposedRef.current(data, params.shape);
+  }, []);
+
   // Auto-compose: debounce after ANY change once text is non-empty.
   useEffect(() => {
     if (disabled || text === '') return undefined;
-    const params = {
+    const params: ComposeRun = {
       text,
       font,
       shape,
       color: toHexNoHash(textColor),
       logo,
       placement: logoPlacement,
+      logoBg,
     };
     const last = lastComposedRef.current;
+    const sameBg =
+      last !== null &&
+      (last.logoBg === params.logoBg ||
+        (last.logoBg !== null &&
+          params.logoBg !== null &&
+          last.logoBg.hex === params.logoBg.hex &&
+          last.logoBg.tol === params.logoBg.tol));
     const unchanged =
       last !== null &&
       last.text === params.text &&
@@ -154,44 +234,28 @@ export default function SignComposer({ disabled, onComposed }: Props) {
       last.shape === params.shape &&
       last.color === params.color &&
       last.logo === params.logo &&
-      (params.logo === null || last.placement === params.placement);
+      (params.logo === null || (last.placement === params.placement && sameBg));
     if (unchanged) return undefined;
     const timer = window.setTimeout(() => {
       void (async () => {
-        // Supersede any in-flight compose: the aborted run goes quiet below.
-        abortRef.current?.abort();
-        const controller = new AbortController();
-        abortRef.current = controller;
-        setComposing(true);
-        setError(null);
         try {
-          const data = await composeSign(
-            {
-              text,
-              font,
-              shape,
-              textColor: toHexNoHash(textColor),
-              ...(logo !== null ? { logo, logoPlacement } : {}),
-            },
-            controller.signal,
-          );
-          if (abortRef.current !== controller) return; // superseded by a newer compose
-          lastComposedRef.current = params;
-          onComposedRef.current(data, shape);
+          const data = await runCompose(params);
+          if (data === null) return; // superseded by a newer compose
+          if (needsBackgroundPick(data)) {
+            // opaque logo, no auto-removable border: the user must pick the
+            // background color on the logo before the sign can compose
+            setPick({ initialBg: data.suggestedBg, initialTol: 32 });
+            return;
+          }
+          handleComposed(params, data);
         } catch (err) {
-          if (abortRef.current !== controller) return; // superseded by a newer compose
           if (err instanceof Error && err.name === 'AbortError') return;
           setError(err instanceof Error ? err.message : 'Compose failed — please try again.');
-        } finally {
-          if (abortRef.current === controller) {
-            abortRef.current = null;
-            setComposing(false);
-          }
         }
       })();
     }, COMPOSE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [disabled, text, font, shape, textColor, logo, logoPlacement]);
+  }, [disabled, text, font, shape, textColor, logo, logoPlacement, logoBg, runCompose, handleComposed]);
 
   // On unmount (e.g. product switched away mid-compose): abandon the run.
   useEffect(
@@ -204,9 +268,47 @@ export default function SignComposer({ disabled, onComposed }: Props) {
   const pickLogo = (files: FileList | null) => {
     const f = files?.[0];
     if (f) {
+      // a new file invalidates any background cut chosen for the previous one
       setLogo(f);
+      setLogoBg(null);
+      setLogoBgInfo(null);
+      setPick(null);
       setError(null);
     }
+  };
+
+  const removeLogo = () => {
+    setLogo(null);
+    setLogoBg(null);
+    setLogoBgInfo(null);
+    setPick(null);
+  };
+
+  /**
+   * Apply an explicit background cut from the picker: compose immediately
+   * (no debounce) so a rejection (400 detail) lands in the picker panel,
+   * which stays open. Success closes it and feeds the analysis as usual.
+   */
+  const handleApplyLogoBg = async (bgHex: string, tol: number) => {
+    const params: ComposeRun = {
+      text,
+      font,
+      shape,
+      color: toHexNoHash(textColor),
+      logo,
+      placement: logoPlacement,
+      logoBg: { hex: bgHex, tol },
+    };
+    const data = await runCompose(params);
+    if (data === null) return; // superseded by a newer compose
+    if (needsBackgroundPick(data)) {
+      // contract-wise this shouldn't happen with an explicit cut; stay open
+      setPick({ initialBg: data.suggestedBg, initialTol: tol });
+      return;
+    }
+    setLogoBg({ hex: bgHex, tol });
+    setPick(null);
+    handleComposed(params, data);
   };
 
   const busy = disabled;
@@ -341,12 +443,7 @@ export default function SignComposer({ disabled, onComposed }: Props) {
               {logo !== null && (
                 <>
                   <span className="logo-name">{logo.name}</span>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={busy}
-                    onClick={() => setLogo(null)}
-                  >
+                  <button type="button" className="btn-ghost" disabled={busy} onClick={removeLogo}>
                     ✕ remove
                   </button>
                 </>
@@ -381,6 +478,21 @@ export default function SignComposer({ disabled, onComposed }: Props) {
               needs transparency (or a plain background we can cut) — text auto-sizes to fill the
               remaining area.
             </p>
+            {logo !== null && pick === null && logoBgInfo !== null && logoBgInfo.applied && (
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={busy}
+                onClick={() =>
+                  setPick({
+                    initialBg: logoBgInfo.color ?? [255, 255, 255],
+                    initialTol: logoBgInfo.tolerance ?? 32,
+                  })
+                }
+              >
+                ✂ logo background removed {logoBgInfo.auto ? 'automatically ' : ''}— adjust
+              </button>
+            )}
           </div>
 
           {error !== null && (
@@ -391,6 +503,29 @@ export default function SignComposer({ disabled, onComposed }: Props) {
           )}
         </div>
       </div>
+
+      {pick !== null && logo !== null && (
+        <div className="composer-pick">
+          <BackgroundPicker
+            file={logo}
+            fileName={logo.name}
+            initialBg={pick.initialBg}
+            initialTol={pick.initialTol}
+            mode={logoBg !== null || logoBgInfo?.applied === true ? 'adjust' : 'pick'}
+            onApply={handleApplyLogoBg}
+            onCancel={() => {
+              setPick(null);
+              // a mandatory pick that's abandoned leaves an un-composable
+              // logo — drop it rather than fail on the next compose
+              if (logoBg === null && logoBgInfo?.applied !== true) removeLogo();
+            }}
+            onReplace={() => {
+              removeLogo();
+              logoInputRef.current?.click();
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

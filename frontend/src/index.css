@@ -856,6 +856,12 @@ p.slot-note {
   transition: transform 0.12s, outline-color 0.12s;
 }
 
+.composer-pick {
+  margin-top: 18px;
+  border-top: 1px dashed var(--line, rgba(255, 255, 255, 0.15));
+  padding-top: 18px;
+}
+
 .chip[draggable='true'] {
   cursor: grab;
 }

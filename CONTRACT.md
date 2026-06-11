@@ -80,21 +80,31 @@ analyze on it. Multipart form. Fields:
 - `text_color` — hex without `#` (default `111111`). Cosmetic only: it sets
   the cluster color for grouping/preview; the printed color is whatever
   filament the slot maps to.
-- `logo` — optional PNG. Must have transparency, or an auto-removable
-  uniform background (same edge-connected removal as analyze). 400 with an
-  actionable `detail` if the background can't be determined — there is no
-  pick-loop for logos.
+- `logo` — optional PNG. Transparency preferred; a uniform background is
+  auto-removed (same edge-connected removal as analyze). When the logo is
+  opaque and its border is NOT uniform enough, compose returns 200 with the
+  SAME needs-pick response analyze uses (`needsBackgroundPick: true`,
+  `suggestedBg`, thumbnail of the logo) — the client shows the background
+  picker on the logo and re-POSTs compose with the logo file again plus
+  `logo_bg` (+ `logo_bg_tol`). The `imageId` in that response is ephemeral
+  (compose is stateless about logos; the file is re-sent).
+- `logo_bg` / `logo_bg_tol` — explicit logo background cut, hex without `#`
+  and tolerance 0–128 (default 32); same semantics as analyze's `bg`/`bg_tol`
+  (400 if it removes ~nothing or everything). Skips auto-detection.
 - `logo_placement` — `"left"` | `"right"` | `"above"` (stacked, centered).
   Required when `logo` is sent, ignored otherwise. Text auto-sizes to fill
   the remaining area.
 
 Response 200: exactly the analyze response (imageId, clusters,
-suggestedGroups, thumbnail, background with `applied: false`). One
-difference from analyze: `suggestedGroups` leaves the Outline group EMPTY
-and spreads all clusters over the color slots — the plaque prints in the
-Outline slot, so a cluster defaulted there (e.g. dark text) would print in
-the plaque's filament and vanish into it. The session then flows into
-`/api/generate` with `product: "sign"` and `base` = the same shape. The artwork stem for the download filename is slugified from `text`
+suggestedGroups, thumbnail, background). Two differences from analyze:
+`suggestedGroups` leaves the Outline group EMPTY and spreads all clusters
+over the color slots — the plaque prints in the Outline slot, so a cluster
+defaulted there (e.g. dark text) would print in the plaque's filament and
+vanish into it. And `background` reports what happened to the LOGO's
+background (the composed canvas is born transparent; `applied: false`
+when there is no logo or it was already transparent) — the UI offers an
+"adjust" affordance off it, like the upload flow. The session then flows
+into `/api/generate` with `product: "sign"` and `base` = the same shape. The artwork stem for the download filename is slugified from `text`
 (e.g. `staff-picks-sign.3mf`).
 
 ## POST /api/generate

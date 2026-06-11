@@ -114,12 +114,21 @@ export interface ComposeParams {
    */
   textColor: string;
   /**
-   * Optional PNG logo. Must have transparency, or an auto-removable uniform
-   * background — there is no pick-loop for logos (400 with a detail instead).
+   * Optional PNG logo. Transparency preferred; a uniform background is
+   * auto-removed. Otherwise compose returns the analyze-style needs-pick
+   * response — show the picker on the logo and re-compose with `logoBg`.
    */
   logo?: File;
   /** Required when `logo` is sent, ignored otherwise. */
   logoPlacement?: LogoPlacement;
+  /**
+   * Explicit logo background cut, 6-digit hex WITHOUT '#' — same semantics
+   * as analyze's `bg` (400 if it removes ~nothing or everything). Skips
+   * auto-detection.
+   */
+  logoBg?: string;
+  /** Tolerance for `logoBg` (0–128, default 32). */
+  logoBgTol?: number;
 }
 
 export interface GenerateRequest {
@@ -245,14 +254,16 @@ export async function analyzePng(input: File | ReanalyzeParams): Promise<Analyze
 /**
  * POST /api/compose — multipart, sign only. Renders the text (+ optional
  * logo) onto a plaque-shaped transparent canvas and runs the normal analyze
- * on it: the response is exactly the analyze response (never a background
- * pick — `background.applied` is always false). The session then flows into
- * /api/generate with product "sign" and base = the same shape.
+ * on it. May return the needs-pick response when the LOGO is opaque with no
+ * auto-removable border (narrow with `needsBackgroundPick()`; the imageId in
+ * it is ephemeral — re-compose re-sends the logo file with `logoBg`). On
+ * success, `background` reports the logo's background handling. The session
+ * then flows into /api/generate with product "sign" and base = the same shape.
  */
 export async function composeSign(
   params: ComposeParams,
   signal?: AbortSignal,
-): Promise<AnalyzeResponse> {
+): Promise<AnalyzeResult> {
   const form = new FormData();
   form.append('text', params.text);
   form.append('font', params.font);
@@ -261,10 +272,14 @@ export async function composeSign(
   if (params.logo !== undefined) {
     form.append('logo', params.logo);
     form.append('logo_placement', params.logoPlacement ?? 'left');
+    if (params.logoBg !== undefined) {
+      form.append('logo_bg', params.logoBg);
+      form.append('logo_bg_tol', String(params.logoBgTol ?? 32));
+    }
   }
   const res = await fetch('/api/compose', { method: 'POST', body: form, signal });
   if (!res.ok) await parseError(res);
-  return (await res.json()) as AnalyzeResponse;
+  return (await res.json()) as AnalyzeResult;
 }
 
 /**

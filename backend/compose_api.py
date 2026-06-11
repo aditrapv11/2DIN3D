@@ -18,7 +18,9 @@ from pipeline import compose, palette
 TTL_S = 3600
 MAX_UPLOAD = 20 * 1024 * 1024
 MAX_LINE_CHARS = 24
-# mirror app.py's auto background handling for logos (no pick-loop here)
+# mirror app.py's background handling for logos, pick-loop included: an
+# opaque logo with no auto-removable border returns the analyze-style
+# needsBackgroundPick response; the client re-POSTs with logo_bg(+tol)
 OPAQUE_TRIGGER = 0.995
 AUTO_BG_UNIFORMITY = 0.5
 BG_TOL_DEFAULT = 32
@@ -33,14 +35,14 @@ def _slug(text):
     return s[:40] or "sign"
 
 
-def _parse_hex(s):
+def _parse_hex(s, field="text_color"):
     s = s.lstrip("#")
     if len(s) != 6:
-        raise HTTPException(400, "text_color must be a 6-digit hex color.")
+        raise HTTPException(400, f"{field} must be a 6-digit hex color.")
     try:
         return [int(s[i:i + 2], 16) for i in (0, 2, 4)]
     except ValueError:
-        raise HTTPException(400, "text_color must be a 6-digit hex color.")
+        raise HTTPException(400, f"{field} must be a 6-digit hex color.")
 
 
 def _sign_groups(clusters):
@@ -60,19 +62,40 @@ def _sign_groups(clusters):
     return groups
 
 
-def _prepare_logo(data):
-    """Decode + auto-remove a uniform background; demand transparency."""
+def _prepare_logo(data, bg, tol):
+    """Decode the logo and make it transparent. Returns one of:
+      (rgba, background_info, None)        - ready to compose
+      (None, None, pick_response)          - opaque and not auto-removable:
+                                             the client must pick the bg color
+                                             and re-POST with logo_bg (the
+                                             analyze needs-pick contract).
+    bg/tol = explicit cut (mirrors analyze's bg/bg_tol); skips auto-detect."""
     arr = palette.decode_rgba(data)
-    if palette.opaque_share(arr) > OPAQUE_TRIGGER:
-        color, uniformity = palette.detect_border_bg(arr)
+    background = {"applied": False, "color": None, "tolerance": None,
+                  "auto": False}
+    if bg is not None:
+        color = _parse_hex(bg, "logo_bg")
+        arr = palette.remove_background(arr, color, tol)
+        background = {"applied": True, "color": color, "tolerance": tol,
+                      "auto": False}
+    elif palette.opaque_share(arr) > OPAQUE_TRIGGER:
+        suggested, uniformity = palette.detect_border_bg(arr)
         if uniformity >= AUTO_BG_UNIFORMITY:
-            arr = palette.remove_background(arr, color, BG_TOL_DEFAULT)
-    if palette.opaque_share(arr) > OPAQUE_TRIGGER:
-        raise palette.PaletteError(
-            "logo needs a transparent background - export it as a "
-            "transparent PNG.")
+            arr = palette.remove_background(arr, suggested, BG_TOL_DEFAULT)
+            background = {"applied": True, "color": suggested,
+                          "tolerance": BG_TOL_DEFAULT, "auto": True}
+        if palette.opaque_share(arr) > OPAQUE_TRIGGER:
+            return None, None, {
+                # ephemeral - re-composing re-sends the logo file itself
+                "imageId": str(uuid.uuid4()),
+                "needsBackgroundPick": True,
+                "thumbnail": palette.thumbnail_data_url(arr),
+                "width_px": int(arr.shape[1]),
+                "height_px": int(arr.shape[0]),
+                "suggestedBg": suggested,
+            }
     rgba, _ = palette.crop_to_content(arr)
-    return rgba
+    return rgba, background, None
 
 
 def make_router(images_store):
@@ -83,7 +106,9 @@ def make_router(images_store):
                      shape: str = Form("rect"),
                      text_color: str = Form("111111"),
                      logo: UploadFile = File(None),
-                     logo_placement: str = Form(None)):
+                     logo_placement: str = Form(None),
+                     logo_bg: str = Form(None),
+                     logo_bg_tol: int = Form(BG_TOL_DEFAULT)):
         cutoff = time.time() - TTL_S
         for k in [k for k, v in images_store.items() if v["ts"] < cutoff]:
             del images_store[k]
@@ -108,6 +133,8 @@ def make_router(images_store):
         color = _parse_hex(text_color)
 
         logo_rgba = None
+        logo_background = {"applied": False, "color": None, "tolerance": None,
+                           "auto": False}
         if logo is not None:
             if logo_placement not in PLACEMENTS:
                 raise HTTPException(
@@ -117,9 +144,12 @@ def make_router(images_store):
             if len(data) > MAX_UPLOAD:
                 raise HTTPException(400, "Logo too large (20 MB max).")
             try:
-                logo_rgba = _prepare_logo(data)
+                logo_rgba, logo_background, pick = _prepare_logo(
+                    data, logo_bg, max(0, min(128, logo_bg_tol)))
             except palette.PaletteError as e:
                 raise HTTPException(400, str(e))
+            if pick is not None:
+                return pick
 
         canvas = compose.compose_sign("\n".join(lines), font, shape,
                                       tuple(color), logo_rgba,
@@ -141,8 +171,9 @@ def make_router(images_store):
             "thumbnail": palette.thumbnail_data_url(rgba),
             "clusters": clusters,
             "suggestedGroups": _sign_groups(clusters),
-            "background": {"applied": False, "color": None,
-                           "tolerance": None, "auto": False},
+            # reports what happened to the LOGO's background (the composed
+            # canvas itself is born transparent) - drives the ADJUST affordance
+            "background": logo_background,
         }
 
     return router
