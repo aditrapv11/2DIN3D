@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AmbientLight,
   Box3,
+  BoxGeometry,
   Color,
   DirectionalLight,
   GridHelper,
@@ -27,6 +28,14 @@ interface Props {
   parts: Part[];
   dims: Dims;
 }
+
+// Lying flat: w = cover short side (X), d = cover long side (Z), h = spine thickness (Y)
+const BOOK_SIZES = {
+  'mass-market': { label: 'MASS MARKET', sub: '108 × 175 mm', w: 108, d: 175, h: 20 },
+  trade:         { label: 'TRADE',       sub: '152 × 229 mm', w: 152, d: 229, h: 24 },
+  a5:            { label: 'A5',          sub: '148 × 210 mm', w: 148, d: 210, h: 22 },
+} as const;
+type BookSizeKey = keyof typeof BOOK_SIZES;
 
 /** Rounded-rect Shape for the plate (echoes a P1S build plate). */
 function roundedRect(w: number, h: number, r: number): Shape {
@@ -72,6 +81,14 @@ function disposeObject(root: Group | Scene): void {
 export default function Preview3D({ jobId, parts, dims }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [showBook, setShowBook] = useState(false);
+  const [bookSizeKey, setBookSizeKey] = useState<BookSizeKey>('trade');
+
+  // Refs for cross-effect communication (book effect needs scene/render without
+  // triggering a full Three.js teardown when only book state changes)
+  const sceneRef = useRef<Scene | null>(null);
+  const renderRef = useRef<(() => void) | null>(null);
+  const bookGroupRef = useRef<Group | null>(null);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -87,6 +104,8 @@ export default function Preview3D({ jobId, parts, dims }: Props) {
     mount.appendChild(renderer.domElement);
 
     const scene = new Scene(); // transparent — the bench theme shows through
+    sceneRef.current = scene;
+
     const camera = new PerspectiveCamera(
       36,
       (mount.clientWidth || 1) / (mount.clientHeight || 1),
@@ -112,6 +131,7 @@ export default function Preview3D({ jobId, parts, dims }: Props) {
         if (!disposed) renderer.render(scene, camera);
       });
     };
+    renderRef.current = render;
     controls.addEventListener('change', render);
 
     // ── plate stage: brushed-dark slab + faint grid, sized to the build ──
@@ -215,6 +235,8 @@ export default function Preview3D({ jobId, parts, dims }: Props) {
 
     return () => {
       disposed = true;
+      sceneRef.current = null;
+      renderRef.current = null;
       ro.disconnect();
       controls.removeEventListener('change', render);
       controls.dispose();
@@ -225,6 +247,48 @@ export default function Preview3D({ jobId, parts, dims }: Props) {
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
     };
   }, [jobId, parts, dims]);
+
+  // ── book reference: add/remove ghost box when state changes ─────────────
+  // jobId in deps so this re-runs after the main effect recreates the scene.
+  useEffect(() => {
+    const scene = sceneRef.current;
+
+    if (bookGroupRef.current) {
+      scene?.remove(bookGroupRef.current);
+      disposeObject(bookGroupRef.current);
+      bookGroupRef.current = null;
+    }
+
+    if (!showBook || !scene) return;
+
+    const sz = BOOK_SIZES[bookSizeKey];
+    // w=X (short side), h=Y (spine thickness lying flat), d=Z (long side)
+    const geo = new BoxGeometry(sz.w, sz.h, sz.d);
+    const mat = new MeshStandardMaterial({
+      color: 0xc8b59a,
+      transparent: true,
+      opacity: 0.30,
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    const mesh = new Mesh(geo, mat);
+    // Sit on y=0 flush with the plate; offset to the right of the model
+    mesh.position.set(dims.x_mm / 2 + 10 + sz.w / 2, sz.h / 2, 0);
+
+    const group = new Group();
+    group.add(mesh);
+    bookGroupRef.current = group;
+    scene.add(group);
+    renderRef.current?.();
+
+    return () => {
+      if (bookGroupRef.current) {
+        sceneRef.current?.remove(bookGroupRef.current);
+        disposeObject(bookGroupRef.current);
+        bookGroupRef.current = null;
+      }
+    };
+  }, [showBook, bookSizeKey, dims.x_mm, jobId]);
 
   return (
     <div className="stage-3d-wrap">
@@ -241,7 +305,35 @@ export default function Preview3D({ jobId, parts, dims }: Props) {
         </div>
       )}
       {status === 'ready' && (
-        <span className="stage-3d-hint">shown art-side up — it prints face-down on the plate · drag to orbit · scroll to zoom</span>
+        <>
+          <div className="book-ref-control">
+            <label className="book-ref-toggle">
+              <input
+                type="checkbox"
+                checked={showBook}
+                onChange={(e) => setShowBook(e.target.checked)}
+              />
+              <span>BOOK REF</span>
+            </label>
+            {showBook && (
+              <div className="book-ref-sizes">
+                {(Object.entries(BOOK_SIZES) as [BookSizeKey, typeof BOOK_SIZES[BookSizeKey]][]).map(
+                  ([key, sz]) => (
+                    <button
+                      key={key}
+                      className={`book-ref-size-btn${bookSizeKey === key ? ' is-active' : ''}`}
+                      onClick={() => setBookSizeKey(key)}
+                    >
+                      <span className="book-ref-size-label">{sz.label}</span>
+                      <span className="book-ref-size-sub">{sz.sub}</span>
+                    </button>
+                  ),
+                )}
+              </div>
+            )}
+          </div>
+          <span className="stage-3d-hint">shown art-side up — it prints face-down on the plate · drag to orbit · scroll to zoom</span>
+        </>
       )}
     </div>
   );

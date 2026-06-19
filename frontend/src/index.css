@@ -1885,6 +1885,92 @@ p.slot-note {
   pointer-events: none;
 }
 
+/* ── book reference control (3D viewer overlay) ──────────────────────── */
+.book-ref-control {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.book-ref-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  padding: 4px 8px;
+}
+
+.book-ref-toggle:hover {
+  color: var(--fg);
+}
+
+.book-ref-toggle input[type='checkbox'] {
+  accent-color: var(--accent, #c8763a);
+  width: 12px;
+  height: 12px;
+  cursor: pointer;
+}
+
+.book-ref-sizes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-end;
+}
+
+.book-ref-size-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  background: rgba(0, 0, 0, 0.40);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 3px;
+  padding: 4px 8px;
+  cursor: pointer;
+  text-align: right;
+}
+
+.book-ref-size-btn:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.book-ref-size-btn.is-active {
+  border-color: var(--accent, #c8763a);
+  background: rgba(200, 118, 58, 0.15);
+}
+
+.book-ref-size-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.07em;
+  color: var(--fg);
+}
+
+.book-ref-size-btn.is-active .book-ref-size-label {
+  color: var(--accent, #c8763a);
+}
+
+.book-ref-size-sub {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+}
+
 /* ── islands hazard callout ───────────────────────────────────────────── */
 
 .island-warn {
