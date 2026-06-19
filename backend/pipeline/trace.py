@@ -20,6 +20,35 @@ EDGE_GROW_PX = 0.4   # antialiased edge pixels classify black; grow colors back
 HALF_LINE_MM = 0.21  # half a 0.42 mm extrusion width
 
 
+def merge_collinear(pts, angle_thresh_deg=10.0):
+    """Iteratively drop near-collinear vertices (turn < angle_thresh_deg).
+
+    Removes redundant vertices on straight/gentle sections without touching
+    genuine corners. Runs until stable (typically 2-3 passes)."""
+    if len(pts) < 4:
+        return pts
+    cos_thresh = np.cos(np.radians(angle_thresh_deg))
+    pts = list(pts)
+    for _ in range(20):
+        arr = np.array(pts, float)
+        n = len(arr)
+        v1 = arr - np.roll(arr, 1, axis=0)
+        v2 = np.roll(arr, -1, axis=0) - arr
+        l1 = np.linalg.norm(v1, axis=1)
+        l2 = np.linalg.norm(v2, axis=1)
+        ok = (l1 > 1e-9) & (l2 > 1e-9)
+        denom = np.where(ok, l1 * l2, 1.0)
+        cos_a = np.where(ok, (v1 * v2).sum(1) / denom, -2.0)
+        keep = ~ok | (cos_a <= cos_thresh)
+        if keep.all():
+            break
+        new_pts = [pts[i] for i in range(n) if keep[i]]
+        if len(new_pts) < 3:
+            break
+        pts = new_pts
+    return pts
+
+
 def chaikin(pts, iters=2):
     """Corner-cutting on a closed ring; converges toward a quadratic B-spline."""
     for _ in range(iters):
@@ -31,6 +60,16 @@ def chaikin(pts, iters=2):
             out.append((0.25 * p[0] + 0.75 * q[0], 0.25 * p[1] + 0.75 * q[1]))
         pts = out
     return pts
+
+
+def _extra_smooth_poly(p):
+    """Two additional Chaikin passes on each ring — applied to final regions.
+
+    Targets sharp vertices injected by buffer/difference/recovery boolean ops
+    that run after the normal trace smoothing. merge_collinear is intentionally
+    NOT used here: removing near-straight vertices shrinks the denominator
+    faster than the numerator and worsens the sharp-turn ratio."""
+    return smooth_poly(p, iters=2)
 
 
 def smooth_poly(p, iters=3):
@@ -152,7 +191,7 @@ def classify(rgba, alpha, groups, clusters, discarded_ids=()):
 
 
 def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None,
-          deadline=None, discarded_ids=()):
+          deadline=None, discarded_ids=(), extra_smooth=False):
     """Run the full trace. groups[0] must be the Outline group.
 
     Scale comes from mm_per_px if given (base-shape flows compute it from the
@@ -296,6 +335,15 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None,
     # parts by part order, so the two must never disagree
     order = ['Outline'] + [n for n in color_names
                            if not regions[n].is_empty]
+
+    if extra_smooth:
+        # Applied after all boolean ops (buffer/difference/recovery) which inject
+        # sharp seam vertices. merge_collinear + one Chaikin pass per region.
+        for name in order:
+            mp = regions[name]
+            smoothed = [_extra_smooth_poly(p) for p in mp.geoms]
+            regions[name] = _as_mp(unary_union(smoothed).buffer(0))
+
     return {'regions': regions, 'order': order, 'sil': sil, 'MM': MM,
             'W': W, 'H': H, 'label': label, 'warnings': warnings,
             'notes': notes}

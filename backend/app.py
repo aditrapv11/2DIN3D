@@ -63,6 +63,7 @@ class GenerateReq(BaseModel):
     holes: bool = False
     groups: List[Group] = Field(min_length=2, max_length=4)
     discardedClusterIds: List[int] = []
+    extra_smooth: bool = False
 
 
 OPAQUE_TRIGGER = 0.995       # treat as "no real transparency" above this
@@ -207,7 +208,7 @@ def generate(req: GenerateReq):
     # run burning minutes of CPU degrades every other request.
     deadline = time.time() + GEN_TIMEOUT_S
     future = _gen_pool.submit(_run_pipeline, req, img, groups, deadline,
-                              req.discardedClusterIds)
+                              req.discardedClusterIds, req.extra_smooth)
     try:
         payload, data = future.result(timeout=GEN_TIMEOUT_S)
     except (FuturesTimeout, TimeoutError):
@@ -221,7 +222,7 @@ def generate(req: GenerateReq):
     return {"jobId": job_id, **payload}
 
 
-def _run_pipeline(req, img, groups, deadline=None, discarded_ids=None):
+def _run_pipeline(req, img, groups, deadline=None, discarded_ids=None, extra_smooth=False):
     """The CPU-heavy part of generate; runs in _gen_pool under GEN_TIMEOUT_S.
 
     deadline: cooperative cap, checked between stages (and inside trace's
@@ -235,7 +236,8 @@ def _run_pipeline(req, img, groups, deadline=None, discarded_ids=None):
                             product=req.product)
     traced = trace_mod.trace(img["rgba"], img["alpha"], groups,
                              img["clusters"], mm_per_px=mm, deadline=deadline,
-                             discarded_ids=discarded_ids or [])
+                             discarded_ids=discarded_ids or [],
+                             extra_smooth=extra_smooth)
     check_deadline()
     base_poly = base_mod.make_base(req.base, img["alpha"], mm, req.length_mm,
                                    product=req.product, holes=req.holes)

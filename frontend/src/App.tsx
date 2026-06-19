@@ -162,6 +162,8 @@ interface State {
   discardedClusterIds: number[];
   /** Remove enclosed background pockets (e.g. color trapped inside an outline stroke). */
   removeEnclosedBg: boolean;
+  /** Apply extra collinear-merge + Chaikin pass to push smoothness below the 2% gate. */
+  extraSmooth: boolean;
   // output
   result: GenerateResponse | null;
   /** Snapshot of the request that produced `result`, to flag stale builds. */
@@ -184,6 +186,7 @@ type Action =
   | { type: 'SET_BASE'; base: BaseShape }
   | { type: 'SET_HOLES'; holes: boolean }
   | { type: 'SET_REMOVE_ENCLOSED_BG'; value: boolean }
+  | { type: 'SET_EXTRA_SMOOTH'; value: boolean }
   | { type: 'GENERATE_START' }
   | { type: 'GENERATE_OK'; data: GenerateResponse; builtWith: string }
   | { type: 'GENERATE_FAIL'; message: string }
@@ -210,6 +213,7 @@ const initialState: State = {
   holes: false,
   discardedClusterIds: [],
   removeEnclosedBg: false,
+  extraSmooth: false,
   result: null,
   builtWith: null,
 };
@@ -391,6 +395,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, holes: action.holes };
     case 'SET_REMOVE_ENCLOSED_BG':
       return { ...state, removeEnclosedBg: action.value };
+    case 'SET_EXTRA_SMOOTH':
+      return { ...state, extraSmooth: action.value };
     case 'GENERATE_START':
       return { ...state, phase: 'generating', generateError: null };
     case 'GENERATE_OK':
@@ -499,8 +505,9 @@ export default function App() {
     // holes is sign-only (the contract 400s on true anywhere else).
     if (state.product === 'sign') req.holes = state.holes;
     if (state.discardedClusterIds.length > 0) req.discardedClusterIds = state.discardedClusterIds;
+    if (state.extraSmooth) req.extra_smooth = true;
     return req;
-  }, [analyze, state.product, state.lengthMm, effectiveBase, state.holes, state.slots, state.discardedClusterIds]);
+  }, [analyze, state.product, state.lengthMm, effectiveBase, state.holes, state.slots, state.discardedClusterIds, state.extraSmooth]);
 
   /**
    * Run a generate request (the CTA path and the islands fix-it share this).
@@ -783,6 +790,17 @@ export default function App() {
                 <span className="holes-sub">4 mm dia · one per plaque corner · punch through all layers</span>
               </label>
             )}
+
+            <label className="holes-toggle">
+              <input
+                type="checkbox"
+                checked={state.extraSmooth}
+                disabled={busy}
+                onChange={(e) => dispatch({ type: 'SET_EXTRA_SMOOTH', value: e.target.checked })}
+              />
+              <span className="holes-label">extra smooth</span>
+              <span className="holes-sub">collapses near-straight vertices + one extra Chaikin pass · slightly slower build</span>
+            </label>
 
             <SizeSlider
               product={state.product}

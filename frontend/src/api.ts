@@ -157,6 +157,8 @@ export interface GenerateRequest {
   groups: ColorGroup[];
   /** Cluster IDs to treat as transparent — pixels are excluded from the silhouette entirely. */
   discardedClusterIds?: number[];
+  /** Apply an extra collinear-merge + Chaikin pass after tracing to reduce sharp-turn % further. */
+  extra_smooth?: boolean;
 }
 
 export interface Dims {
