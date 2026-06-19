@@ -6,3 +6,4 @@ opencv-python-headless
 shapely
 mapbox_earcut
 Pillow
+cairosvg

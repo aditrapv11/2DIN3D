@@ -85,7 +85,7 @@ export default function UploadZone({
         className={`dropzone${dragOver ? ' is-over' : ''}${busy ? ' is-busy' : ''}`}
         role="button"
         tabIndex={0}
-        aria-label="Upload a PNG"
+        aria-label="Upload a PNG or SVG"
         onClick={() => !busy && inputRef.current?.click()}
         onKeyDown={(e) => {
           if (!busy && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click();
@@ -118,10 +118,10 @@ export default function UploadZone({
               <path d="M24 6v22M24 6l-8 8M24 6l8 8" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="square" />
               <path d="M8 30v10h32V30" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="square" />
             </svg>
-            <p className="dz-title">DROP A PNG ON THE PLATE</p>
+            <p className="dz-title">DROP A PNG OR SVG ON THE PLATE</p>
             <p className="dz-sub">
               or click to browse · <strong>transparent background preferred</strong> — the part&apos;s
-              silhouette is cut from the alpha channel. Opaque backgrounds get removed on the bench.
+              silhouette is cut from the alpha channel. SVGs rasterize automatically. Opaque backgrounds get removed on the bench.
             </p>
           </div>
         )}
@@ -129,7 +129,7 @@ export default function UploadZone({
         <input
           ref={inputRef}
           type="file"
-          accept="image/png,.png"
+          accept="image/png,.png,image/svg+xml,.svg"
           hidden
           onChange={(e) => {
             pick(e.target.files);

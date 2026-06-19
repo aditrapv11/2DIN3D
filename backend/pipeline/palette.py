@@ -19,17 +19,48 @@ MAX_DECODE_PX = 1600  # longest side; ~0.1 mm/px at coaster scale, below the
                       # nozzle width - caps worst-case pipeline time at the source
 
 
-def decode_rgba(png_bytes):
-    """Decode a PNG to an RGBA array, downscaled to MAX_DECODE_PX.
+def _is_svg(data: bytes) -> bool:
+    sniff = data[:2048]
+    if sniff.startswith(b'\xef\xbb\xbf'):
+        sniff = sniff[3:]
+    sniff = sniff.lstrip()
+    if sniff.startswith(b"<svg"):
+        return True
+    # <?xml header is only SVG if <svg appears shortly after (not a PNG with XML metadata)
+    if sniff.startswith(b"<?xml") and b"<svg" in sniff[:2048]:
+        return True
+    return False
 
+
+def _rasterize_svg(data: bytes) -> bytes:
+    if data.startswith(b'\xef\xbb\xbf'):  # strip UTF-8 BOM — cairosvg's XML parser rejects it
+        data = data[3:]
+    try:
+        import cairosvg
+    except ImportError:
+        raise PaletteError(
+            "SVG support requires cairosvg — install it with: pip install cairosvg")
+    try:
+        return cairosvg.svg2png(bytestring=data, output_width=MAX_DECODE_PX)
+    except Exception as exc:
+        raise PaletteError(f"Could not rasterize SVG: {exc}")
+
+
+def decode_rgba(png_bytes):
+    """Decode a PNG or SVG to an RGBA array, downscaled to MAX_DECODE_PX.
+
+    SVGs are rasterized via cairosvg before decoding.
     No transparency requirements here - background removal may still create
     the alpha channel."""
+    data = png_bytes
+    if _is_svg(data):
+        data = _rasterize_svg(data)
     try:
-        img = Image.open(io.BytesIO(png_bytes))
+        img = Image.open(io.BytesIO(data))
     except Exception:
         raise PaletteError("Could not read the file as an image.")
-    if img.format != "PNG":
-        raise PaletteError("Please upload a PNG file.")
+    if img.format not in ("PNG", "JPEG", "WEBP", "BMP", "GIF"):
+        raise PaletteError("Please upload a PNG or SVG file.")
     img = img.convert("RGBA")
     if max(img.size) > MAX_DECODE_PX:
         img.thumbnail((MAX_DECODE_PX, MAX_DECODE_PX), Image.LANCZOS)
