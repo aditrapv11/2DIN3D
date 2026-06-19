@@ -62,6 +62,7 @@ class GenerateReq(BaseModel):
                   "pennant"] = "none"
     holes: bool = False
     groups: List[Group] = Field(min_length=2, max_length=4)
+    discardedClusterIds: List[int] = []
 
 
 OPAQUE_TRIGGER = 0.995       # treat as "no real transparency" above this
@@ -163,9 +164,10 @@ def generate(req: GenerateReq):
         raise HTTPException(404, "Image session expired - please re-upload.")
     have = {c["id"] for c in img["clusters"]}
     used = [cid for g in req.groups for cid in g.clusterIds]
-    if sorted(used) != sorted(have):
+    discarded = req.discardedClusterIds
+    if sorted(used + discarded) != sorted(have):
         raise HTTPException(400, "Every color cluster must be assigned to "
-                                 "exactly one group.")
+                                 "exactly one group or discarded.")
     # With a base the Outline part's geometry IS the base (base - colors), so
     # an empty Outline group is fine - required, even, for a dark-text-only
     # sign, where pinning the lone cluster to Outline would make the text
@@ -200,7 +202,8 @@ def generate(req: GenerateReq):
     # cooperatively between stages - with only 2 pool workers, an orphaned
     # run burning minutes of CPU degrades every other request.
     deadline = time.time() + GEN_TIMEOUT_S
-    future = _gen_pool.submit(_run_pipeline, req, img, groups, deadline)
+    future = _gen_pool.submit(_run_pipeline, req, img, groups, deadline,
+                              req.discardedClusterIds)
     try:
         payload, data = future.result(timeout=GEN_TIMEOUT_S)
     except (FuturesTimeout, TimeoutError):
@@ -214,7 +217,7 @@ def generate(req: GenerateReq):
     return {"jobId": job_id, **payload}
 
 
-def _run_pipeline(req, img, groups, deadline=None):
+def _run_pipeline(req, img, groups, deadline=None, discarded_ids=None):
     """The CPU-heavy part of generate; runs in _gen_pool under GEN_TIMEOUT_S.
 
     deadline: cooperative cap, checked between stages (and inside trace's
@@ -227,7 +230,8 @@ def _run_pipeline(req, img, groups, deadline=None):
     mm = base_mod.art_scale(req.base, img["alpha"], req.length_mm,
                             product=req.product)
     traced = trace_mod.trace(img["rgba"], img["alpha"], groups,
-                             img["clusters"], mm_per_px=mm, deadline=deadline)
+                             img["clusters"], mm_per_px=mm, deadline=deadline,
+                             discarded_ids=discarded_ids or [])
     check_deadline()
     base_poly = base_mod.make_base(req.base, img["alpha"], mm, req.length_mm,
                                    product=req.product, holes=req.holes)

@@ -10,17 +10,24 @@ export interface GroupSlot {
 interface Props {
   clusters: Cluster[];
   slots: GroupSlot[]; // always 4: Outline + Color 1..3
+  discardedClusterIds: number[];
   disabled: boolean;
   onMove: (clusterId: number, slotIndex: number) => void;
+  onDiscard: (clusterId: number) => void;
+  onRestore: (clusterId: number) => void;
 }
 
 const OUTLINE_FALLBACK: Rgb = [10, 10, 10];
 
-export default function GroupMapper({ clusters, slots, disabled, onMove }: Props) {
+export default function GroupMapper({ clusters, slots, discardedClusterIds, disabled, onMove, onDiscard, onRestore }: Props) {
   const [selected, setSelected] = useState<number | null>(null);
 
   const slotOf = (clusterId: number): number =>
     slots.findIndex((s) => s.clusterIds.includes(clusterId));
+
+  const discardedSet = new Set(discardedClusterIds);
+  const activeClusters = clusters.filter((c) => !discardedSet.has(c.id));
+  const discardedClusters = clusters.filter((c) => discardedSet.has(c.id));
 
   const handleClusterClick = (id: number) => {
     if (disabled) return;
@@ -70,24 +77,33 @@ export default function GroupMapper({ clusters, slots, disabled, onMove }: Props
           </span>
         </div>
         <div className="swatch-row">
-          {clusters.map((c) => {
+          {activeClusters.map((c) => {
             const home = slotOf(c.id);
             return (
-              <button
-                key={c.id}
-                type="button"
-                className={`swatch${selected === c.id ? ' is-selected' : ''}`}
-                style={{ background: rgbCss(c.rgb) }}
-                disabled={disabled}
-                draggable={!disabled}
-                onDragStart={(e) => handleDragStart(c.id, e)}
-                onDragEnd={() => setSelected(null)}
-                onClick={() => handleClusterClick(c.id)}
-                title={`cluster ${c.id} · ${pct(c.share)} of artwork · in ${home >= 0 ? (slots[home]?.name ?? '?') : 'no slot'}`}
-              >
-                <span className="swatch-share">{pct(c.share)}</span>
-                <span className="swatch-slot">{home >= 0 ? `S${home + 1}` : '—'}</span>
-              </button>
+              <span key={c.id} className="swatch-wrap">
+                <button
+                  type="button"
+                  className={`swatch${selected === c.id ? ' is-selected' : ''}`}
+                  style={{ background: rgbCss(c.rgb) }}
+                  disabled={disabled}
+                  draggable={!disabled}
+                  onDragStart={(e) => handleDragStart(c.id, e)}
+                  onDragEnd={() => setSelected(null)}
+                  onClick={() => handleClusterClick(c.id)}
+                  title={`cluster ${c.id} · ${pct(c.share)} of artwork · in ${home >= 0 ? (slots[home]?.name ?? '?') : 'no slot'}`}
+                >
+                  <span className="swatch-share">{pct(c.share)}</span>
+                  <span className="swatch-slot">{home >= 0 ? `S${home + 1}` : '—'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="swatch-discard"
+                  disabled={disabled}
+                  title={`Discard cluster ${c.id} — treat as transparent`}
+                  onClick={(e) => { e.stopPropagation(); setSelected(null); onDiscard(c.id); }}
+                  aria-label={`Discard cluster ${c.id}`}
+                >×</button>
+              </span>
             );
           })}
         </div>
@@ -155,10 +171,39 @@ export default function GroupMapper({ clusters, slots, disabled, onMove }: Props
           );
         })}
       </div>
+      {discardedClusters.length > 0 && (
+        <details className="discarded-section">
+          <summary className="discarded-summary">
+            <span className="micro-label">DISCARDED ({discardedClusters.length})</span>
+            <span className="discarded-hint">treated as transparent · click to expand</span>
+          </summary>
+          <div className="discarded-row">
+            {discardedClusters.map((c) => (
+              <span key={c.id} className="swatch-wrap">
+                <span
+                  className="swatch swatch-discarded"
+                  style={{ background: rgbCss(c.rgb) }}
+                  title={`cluster ${c.id} · ${pct(c.share)} of artwork · discarded`}
+                >
+                  <span className="swatch-share">{pct(c.share)}</span>
+                  <span className="swatch-slot">—</span>
+                </span>
+                <button
+                  type="button"
+                  className="swatch-restore"
+                  disabled={disabled}
+                  title={`Restore cluster ${c.id} to Outline slot`}
+                  onClick={() => onRestore(c.id)}
+                  aria-label={`Restore cluster ${c.id}`}
+                >↩</button>
+              </span>
+            ))}
+          </div>
+        </details>
+      )}
       <p className="mapper-foot">
         The AMS has <strong>4 filament slots</strong>: slot 1 is always the outline + backing;
-        slots 2–4 hold color groups. Every extracted color belongs to exactly one slot — merge
-        similar shades into one slot to print with fewer filaments.
+        slots 2–4 hold color groups. Discard colors you want transparent — they won't appear in the print.
       </p>
     </div>
   );

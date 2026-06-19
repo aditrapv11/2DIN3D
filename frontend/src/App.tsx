@@ -158,6 +158,8 @@ interface State {
   signShape: SignShape;
   /** Sign only: corner hanging holes. */
   holes: boolean;
+  /** Cluster IDs the user has discarded — treated as transparent in the pipeline. */
+  discardedClusterIds: number[];
   // output
   result: GenerateResponse | null;
   /** Snapshot of the request that produced `result`, to flag stale builds. */
@@ -173,6 +175,8 @@ type Action =
   | { type: 'CANCEL_PICK' }
   | { type: 'ANALYZE_FAIL'; message: string }
   | { type: 'MOVE_CLUSTER'; clusterId: number; slotIndex: number }
+  | { type: 'DISCARD_CLUSTER'; clusterId: number }
+  | { type: 'RESTORE_CLUSTER'; clusterId: number }
   | { type: 'SET_PRODUCT'; product: Product }
   | { type: 'SET_LENGTH'; lengthMm: number }
   | { type: 'SET_BASE'; base: BaseShape }
@@ -201,6 +205,7 @@ const initialState: State = {
   base: 'none',
   signShape: 'rect',
   holes: false,
+  discardedClusterIds: [],
   result: null,
   builtWith: null,
 };
@@ -234,6 +239,7 @@ function clearedArtwork(state: State): State {
     uploadError: null,
     generateError: null,
     slots: emptySlots(),
+    discardedClusterIds: [],
     result: null,
     builtWith: null,
   };
@@ -325,6 +331,27 @@ function reducer(state: State, action: Action): State {
             : s.clusterIds.filter((id) => id !== action.clusterId),
       }));
       return { ...state, slots };
+    }
+    case 'DISCARD_CLUSTER': {
+      const slots = state.slots.map((s) => ({
+        ...s,
+        clusterIds: s.clusterIds.filter((id) => id !== action.clusterId),
+      }));
+      const discardedClusterIds = state.discardedClusterIds.includes(action.clusterId)
+        ? state.discardedClusterIds
+        : [...state.discardedClusterIds, action.clusterId];
+      return { ...state, slots, discardedClusterIds };
+    }
+    case 'RESTORE_CLUSTER': {
+      const discardedClusterIds = state.discardedClusterIds.filter(
+        (id) => id !== action.clusterId,
+      );
+      const slots = state.slots.map((s, i) =>
+        i === 0
+          ? { ...s, clusterIds: s.clusterIds.includes(action.clusterId) ? s.clusterIds : [...s.clusterIds, action.clusterId] }
+          : s,
+      );
+      return { ...state, slots, discardedClusterIds };
     }
     case 'SET_PRODUCT': {
       if (action.product === state.product) return state;
@@ -464,8 +491,9 @@ export default function App() {
     };
     // holes is sign-only (the contract 400s on true anywhere else).
     if (state.product === 'sign') req.holes = state.holes;
+    if (state.discardedClusterIds.length > 0) req.discardedClusterIds = state.discardedClusterIds;
     return req;
-  }, [analyze, state.product, state.lengthMm, effectiveBase, state.holes, state.slots]);
+  }, [analyze, state.product, state.lengthMm, effectiveBase, state.holes, state.slots, state.discardedClusterIds]);
 
   /**
    * Run a generate request (the CTA path and the islands fix-it share this).
@@ -687,8 +715,11 @@ export default function App() {
               <GroupMapper
                 clusters={analyze.clusters}
                 slots={state.slots}
+                discardedClusterIds={state.discardedClusterIds}
                 disabled={busy}
                 onMove={(clusterId, slotIndex) => dispatch({ type: 'MOVE_CLUSTER', clusterId, slotIndex })}
+                onDiscard={(clusterId) => dispatch({ type: 'DISCARD_CLUSTER', clusterId })}
+                onRestore={(clusterId) => dispatch({ type: 'RESTORE_CLUSTER', clusterId })}
               />
             </div>
           </section>

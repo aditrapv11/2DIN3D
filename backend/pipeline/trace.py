@@ -118,16 +118,25 @@ def raster_mp(mp, W, H):
     return np.array(img) > 0
 
 
-def classify(rgba, alpha, groups, clusters):
+def classify(rgba, alpha, groups, clusters, discarded_ids=()):
     """Nearest-cluster-center pixel classification -> group label map.
 
-    label: -1 transparent, 0 Outline, 1..n color groups (group list order)."""
+    label: -1 transparent, 0 Outline, 1..n color groups (group list order).
+    Pixels whose nearest cluster is in discarded_ids are labelled -1."""
     by_id = {c['id']: c['rgb'] for c in clusters}
-    refs, owner = [], []
+    discarded_set = set(discarded_ids)
+    refs, owner, ref_cid = [], [], []
     for gi, g in enumerate(groups):
         for cid in g['clusterIds']:
             refs.append(by_id[cid])
             owner.append(gi)
+            ref_cid.append(cid)
+    # Include discarded clusters in distance calc so their pixels get nearest-
+    # match assigned, then we mask them out — avoids bleeding into wrong groups.
+    for cid in discarded_set:
+        refs.append(by_id[cid])
+        owner.append(-1)   # sentinel: transparent
+        ref_cid.append(cid)
     refs = np.array(refs, dtype=np.int32)
     owner = np.array(owner)
     rgb = rgba[..., :3].astype(np.int32)
@@ -138,7 +147,7 @@ def classify(rgba, alpha, groups, clusters):
 
 
 def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None,
-          deadline=None):
+          deadline=None, discarded_ids=()):
     """Run the full trace. groups[0] must be the Outline group.
 
     Scale comes from mm_per_px if given (base-shape flows compute it from the
@@ -158,7 +167,7 @@ def trace(rgba, alpha, groups, clusters, target_len_mm=None, mm_per_px=None,
     MM = mm_per_px if mm_per_px is not None else target_len_mm / max(W, H)
     warnings = []
 
-    label = classify(rgba, alpha, groups, clusters)
+    label = classify(rgba, alpha, groups, clusters, discarded_ids=discarded_ids)
     color_names = [g['name'] for g in groups[1:]]
 
     # silhouette from alpha; colors from label map; black by subtraction

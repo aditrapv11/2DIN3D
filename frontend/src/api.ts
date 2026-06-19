@@ -154,6 +154,8 @@ export interface GenerateRequest {
   holes?: boolean;
   /** 2–4 groups; index 0 MUST be the outline/backing. */
   groups: ColorGroup[];
+  /** Cluster IDs to treat as transparent — pixels are excluded from the silhouette entirely. */
+  discardedClusterIds?: number[];
 }
 
 export interface Dims {
