@@ -107,6 +107,30 @@ def remove_background(arr, color, tol=32):
     return out
 
 
+def remove_enclosed_background(arr, color, tol):
+    """Remove enclosed same-color pockets that flood-fill couldn't reach.
+
+    After edge-connected removal, any remaining connected component of pixels
+    within tol of color that does NOT touch the image border is an enclosed
+    pocket (e.g. red gaps between vertebrae surrounded by a black stroke).
+    All such components are made transparent regardless of size."""
+    rgb = arr[..., :3].astype(np.int32)
+    near = (((rgb - np.array(color, np.int32)) ** 2).sum(-1)
+            <= int(tol) * int(tol)) & (arr[..., 3] > 128)
+    if not near.any():
+        return arr
+    _, cc = cv2.connectedComponents(near.astype(np.uint8), 8)
+    edge_labels = set(np.unique(np.concatenate(
+        [cc[0, :], cc[-1, :], cc[:, 0], cc[:, -1]]))) - {0}
+    all_labels = set(np.unique(cc)) - {0}
+    enclosed = all_labels - edge_labels
+    if not enclosed:
+        return arr
+    out = arr.copy()
+    out[np.isin(cc, list(enclosed)), 3] = 0
+    return out
+
+
 def crop_to_content(arr):
     """Validate transparency and crop to the alpha bbox. Returns (rgba, alpha)."""
     alpha = arr[..., 3] > 128

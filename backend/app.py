@@ -92,7 +92,8 @@ def _parse_hex(s):
 
 @app.post("/api/analyze")
 def analyze(file: UploadFile = File(None), imageId: str = Form(None),
-            bg: str = Form(None), bg_tol: int = Form(BG_TOL_DEFAULT)):
+            bg: str = Form(None), bg_tol: int = Form(BG_TOL_DEFAULT),
+            remove_enclosed_bg: bool = Form(False)):
     _prune(_images)
     if file is not None:
         data = file.file.read(MAX_UPLOAD + 1)
@@ -136,6 +137,9 @@ def analyze(file: UploadFile = File(None), imageId: str = Form(None),
                     "height_px": int(arr.shape[0]),
                     "suggestedBg": suggested,
                 }
+        if remove_enclosed_bg and background["applied"]:
+            arr = palette.remove_enclosed_background(
+                arr, background["color"], background["tolerance"])
         rgba, alpha = palette.crop_to_content(arr)
     except palette.PaletteError as e:
         raise HTTPException(400, str(e))

@@ -97,6 +97,7 @@ export interface ReanalyzeParams {
   imageId: string;
   bg: string;
   bgTol: number;
+  removeEnclosedBg?: boolean;
 }
 
 /**
@@ -239,7 +240,10 @@ async function parseError(res: Response): Promise<never> {
  * May return a needs-background-pick response instead of clusters
  * (narrow with `needsBackgroundPick()`).
  */
-export async function analyzePng(input: File | ReanalyzeParams): Promise<AnalyzeResult> {
+export async function analyzePng(
+  input: File | ReanalyzeParams,
+  opts?: { removeEnclosedBg?: boolean },
+): Promise<AnalyzeResult> {
   const form = new FormData();
   if (input instanceof File) {
     form.append('file', input);
@@ -248,6 +252,9 @@ export async function analyzePng(input: File | ReanalyzeParams): Promise<Analyze
     form.append('bg', input.bg);
     form.append('bg_tol', String(input.bgTol));
   }
+  const removeEnclosedBg = opts?.removeEnclosedBg
+    ?? (input instanceof File ? false : (input.removeEnclosedBg ?? false));
+  if (removeEnclosedBg) form.append('remove_enclosed_bg', 'true');
   const res = await fetch('/api/analyze', { method: 'POST', body: form });
   if (!res.ok) await parseError(res);
   return (await res.json()) as AnalyzeResult;

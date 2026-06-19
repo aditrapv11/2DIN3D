@@ -160,6 +160,8 @@ interface State {
   holes: boolean;
   /** Cluster IDs the user has discarded — treated as transparent in the pipeline. */
   discardedClusterIds: number[];
+  /** Remove enclosed background pockets (e.g. color trapped inside an outline stroke). */
+  removeEnclosedBg: boolean;
   // output
   result: GenerateResponse | null;
   /** Snapshot of the request that produced `result`, to flag stale builds. */
@@ -181,6 +183,7 @@ type Action =
   | { type: 'SET_LENGTH'; lengthMm: number }
   | { type: 'SET_BASE'; base: BaseShape }
   | { type: 'SET_HOLES'; holes: boolean }
+  | { type: 'SET_REMOVE_ENCLOSED_BG'; value: boolean }
   | { type: 'GENERATE_START' }
   | { type: 'GENERATE_OK'; data: GenerateResponse; builtWith: string }
   | { type: 'GENERATE_FAIL'; message: string }
@@ -206,6 +209,7 @@ const initialState: State = {
   signShape: 'rect',
   holes: false,
   discardedClusterIds: [],
+  removeEnclosedBg: false,
   result: null,
   builtWith: null,
 };
@@ -240,6 +244,7 @@ function clearedArtwork(state: State): State {
     generateError: null,
     slots: emptySlots(),
     discardedClusterIds: [],
+    removeEnclosedBg: false,
     result: null,
     builtWith: null,
   };
@@ -384,6 +389,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, base: action.base };
     case 'SET_HOLES':
       return { ...state, holes: action.holes };
+    case 'SET_REMOVE_ENCLOSED_BG':
+      return { ...state, removeEnclosedBg: action.value };
     case 'GENERATE_START':
       return { ...state, phase: 'generating', generateError: null };
     case 'GENERATE_OK':
@@ -442,7 +449,7 @@ export default function App() {
   const handleFile = useCallback(async (file: File) => {
     dispatch({ type: 'ANALYZE_START', fileName: file.name, file });
     try {
-      const data = await analyzePng(file);
+      const data = await analyzePng(file, { removeEnclosedBg: state.removeEnclosedBg });
       if (needsBackgroundPick(data)) {
         dispatch({ type: 'ANALYZE_NEEDS_PICK', imageId: data.imageId, suggestedBg: data.suggestedBg });
       } else {
@@ -454,7 +461,7 @@ export default function App() {
         message: err instanceof Error ? err.message : 'Upload failed — please try again.',
       });
     }
-  }, []);
+  }, [state.removeEnclosedBg]);
 
   /**
    * Re-analyze a previous upload with an explicit background cut (no file
@@ -464,7 +471,7 @@ export default function App() {
     async (bgHex: string, tol: number) => {
       const pick = state.pick;
       if (!pick) return;
-      const data = await analyzePng({ imageId: pick.imageId, bg: bgHex, bgTol: tol });
+      const data = await analyzePng({ imageId: pick.imageId, bg: bgHex, bgTol: tol, removeEnclosedBg: state.removeEnclosedBg });
       if (needsBackgroundPick(data)) {
         // Contract-wise this shouldn't happen with an explicit bg; stay in the panel.
         dispatch({ type: 'ANALYZE_NEEDS_PICK', imageId: data.imageId, suggestedBg: data.suggestedBg });
@@ -472,7 +479,7 @@ export default function App() {
         dispatch({ type: 'ANALYZE_OK', data });
       }
     },
-    [state.pick],
+    [state.pick, state.removeEnclosedBg],
   );
 
   /** Sign composer success — the ANALYZE_OK path plus the plaque shape used. */
@@ -682,17 +689,32 @@ export default function App() {
               onReplace={() => dispatch({ type: 'RESET' })}
             />
           ) : (
-            <UploadZone
-              busy={phase === 'analyzing'}
-              error={state.uploadError}
-              loadedName={analyze ? state.fileName : null}
-              thumbnail={analyze ? analyze.thumbnail : null}
-              background={analyze ? analyze.background : null}
-              hasResult={state.result !== null}
-              onFile={(f) => void handleFile(f)}
-              onReset={() => dispatch({ type: 'RESET' })}
-              onAdjustBackground={() => dispatch({ type: 'OPEN_ADJUST' })}
-            />
+            <>
+              <UploadZone
+                busy={phase === 'analyzing'}
+                error={state.uploadError}
+                loadedName={analyze ? state.fileName : null}
+                thumbnail={analyze ? analyze.thumbnail : null}
+                background={analyze ? analyze.background : null}
+                hasResult={state.result !== null}
+                onFile={(f) => void handleFile(f)}
+                onReset={() => dispatch({ type: 'RESET' })}
+                onAdjustBackground={() => dispatch({ type: 'OPEN_ADJUST' })}
+              />
+              {!analyze && phase !== 'analyzing' && (
+                <label className="upload-option">
+                  <input
+                    type="checkbox"
+                    checked={state.removeEnclosedBg}
+                    onChange={(e) => dispatch({ type: 'SET_REMOVE_ENCLOSED_BG', value: e.target.checked })}
+                  />
+                  <span>Remove enclosed background pockets</span>
+                  <span className="upload-option-hint">
+                    fills gaps inside outlines (e.g. background color trapped between shapes)
+                  </span>
+                </label>
+              )}
+            </>
           )}
         </section>
 
