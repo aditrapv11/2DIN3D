@@ -33,10 +33,10 @@ def chaikin(pts, iters=2):
     return pts
 
 
-def smooth_poly(p):
-    rings = [chaikin(list(p.exterior.coords[:-1]))]
+def smooth_poly(p, iters=3):
+    rings = [chaikin(list(p.exterior.coords[:-1]), iters)]
     for h in p.interiors:
-        rings.append(chaikin(list(h.coords[:-1])))
+        rings.append(chaikin(list(h.coords[:-1]), iters))
     sp = Polygon(rings[0], rings[1:])
     return sp if sp.is_valid else sp.buffer(0)
 
@@ -91,6 +91,11 @@ def mask_to_multipoly(mask, simplify_px=1.0, min_area_px=25, min_hole_px=12):
         for g in ([p] if p.geom_type == 'Polygon' else p.geoms):
             polys.append(smooth_poly(g))
     u = unary_union(polys).simplify(simplify_px)
+    # smooth sharp vertices injected at polygon seams by unary_union
+    if u.geom_type == 'Polygon':
+        u = smooth_poly(u, iters=1)
+    elif u.geom_type == 'MultiPolygon':
+        u = MultiPolygon([smooth_poly(p, iters=1) for p in u.geoms])
     u = u.buffer(0)
     if u.geom_type == 'Polygon':
         u = MultiPolygon([u])
